@@ -5,5 +5,6 @@ node_modules/
 *.wav
 *.png
 !assets/**
+!web/public/**
 tmp/
 audio-wasm/target/

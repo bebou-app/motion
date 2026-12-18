@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>Bebou Motion</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#EFE3FF"/>
+      <stop offset="1" stop-color="#FFC9DE"/>
+    </linearGradient>
+    <linearGradient id="slate" x1="0" y1="0" x2="0.3" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="0.65" stop-color="#F6EFFA"/>
+      <stop offset="1" stop-color="#E4D6EE"/>
+    </linearGradient>
+    <linearGradient id="clapper" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFEB85"/>
+      <stop offset="0.55" stop-color="#FFD23F"/>
+      <stop offset="1" stop-color="#F7A21B"/>
+    </linearGradient>
+    <radialGradient id="blush">
+      <stop offset="0" stop-color="#FF6F9C" stop-opacity="0.72"/>
+      <stop offset="1" stop-color="#FF6F9C" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="eye" cx="0.5" cy="0.35" r="0.75">
+      <stop offset="0" stop-color="#5A3418"/>
+      <stop offset="1" stop-color="#2A1608"/>
+    </radialGradient>
+    <clipPath id="clapperclip">
+      <rect x="88" y="138" width="336" height="62" rx="18"/>
+    </clipPath>
+  </defs>
+
+  <rect width="512" height="512" rx="116" fill="url(#bg)"/>
+
+  <!-- soft shadow -->
+  <ellipse cx="256" cy="436" rx="158" ry="20" fill="#B46AA0" opacity="0.2"/>
+
+  <!-- top hinged clapper bar (tilted playfully open) -->
+  <g transform="rotate(-9 102 192)">
+    <rect x="84" y="134" width="344" height="70" rx="22" fill="#8A4B12"/>
+    <rect x="88" y="138" width="336" height="62" rx="18" fill="url(#clapper)"/>
+    <g clip-path="url(#clapperclip)" fill="#8A4B12" opacity="0.88">
+      <polygon points="122,134 166,134 142,204 98,204"/>
+      <polygon points="214,134 258,134 234,204 190,204"/>
+      <polygon points="306,134 350,134 326,204 282,204"/>
+    </g>
+    <path d="M108 148 H398" stroke="#fff" stroke-width="5" stroke-linecap="round" opacity="0.38"/>
+  </g>
+
+  <!-- main studio frame body -->
+  <rect x="84" y="192" width="344" height="224" rx="44" fill="#8A4B12"/>
+  <rect x="90" y="198" width="332" height="212" rx="38" fill="url(#slate)"/>
+  <ellipse cx="176" cy="226" rx="68" ry="18" fill="#fff" opacity="0.58"/>
+
+  <!-- subtle play triangle accent on top-right corner -->
+  <path d="M366 230 l22 13 -22 13 z" fill="#D3336A" opacity="0.9"/>
+
+  <!-- cheeks -->
+  <ellipse cx="158" cy="342" rx="40" ry="25" fill="url(#blush)"/>
+  <ellipse cx="354" cy="342" rx="40" ry="25" fill="url(#blush)"/>
+
+  <!-- eyes -->
+  <ellipse cx="204" cy="302" rx="27" ry="31" fill="url(#eye)"/>
+  <ellipse cx="308" cy="302" rx="27" ry="31" fill="url(#eye)"/>
+  <circle cx="194" cy="289" r="10" fill="#fff"/>
+  <circle cx="298" cy="289" r="10" fill="#fff"/>
+  <circle cx="215" cy="312" r="4.5" fill="#fff"/>
+  <circle cx="319" cy="312" r="4.5" fill="#fff"/>
+
+  <!-- mouth -->
+  <path d="M240 354 q8 -10 16 0 q8 -10 16 0" fill="none" stroke="#8A4B12" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

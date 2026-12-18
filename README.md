@@ -95,7 +95,7 @@ controller.hotSwap(heroDemo);
 Install the official skill for Claude Code, Cursor, Codex, or Antigravity:
 
 ```bash
-npx skills add PPACI/bebou-motion
+npx skills add bebou-app/motion
 ```
 
 - Skill playbook: [`skills/bebou-motion/SKILL.md`](./skills/bebou-motion/SKILL.md)
