@@ -538,8 +538,8 @@ export interface StagePointer {
  * and live 120 Hz imperative mutation (`stepLive(dt)`).
  */
 export class Stage {
-  public readonly width: number;
-  public readonly height: number;
+  public width: number;
+  public height: number;
   public readonly fps: number;
   public readonly background: Prop<string>;
   public look?: BaseStageLook | string | Record<string, unknown>;
@@ -580,6 +580,13 @@ export class Stage {
 
   get currentTime(): number {
     return this._currentTime;
+  }
+
+  /** Resizes the stage logical dimensions (e.g. `stage.setSize(1080, 1920)` for 9:16 vertical). */
+  setSize(width: number, height: number): this {
+    if (Number.isFinite(width) && width > 0) this.width = Math.round(width);
+    if (Number.isFinite(height) && height > 0) this.height = Math.round(height);
+    return this;
   }
 
   add(...nodes: Node3D[]): this {

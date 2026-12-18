@@ -168,6 +168,8 @@ async function runGpuJob(mode, args, positionals) {
     shutterAngle: args.shutter !== undefined ? Number(args.shutter) : undefined,
     shaderPreset: args.shader ?? undefined,
     soundtrackUrl: soundtrackPath ? '/soundtrack' : undefined,
+    width: args.width ? Math.max(64, Math.round(Number(args.width))) : undefined,
+    height: args.height ? Math.max(64, Math.round(Number(args.height))) : undefined,
     resolution: args.resolution ? String(args.resolution).toLowerCase() : undefined,
     scale: args.scale ? Number(args.scale) : undefined,
     quality: args.quality === 'very-high' ? 'very-high' : 'high',
@@ -287,12 +289,15 @@ async function runTsJob(job, gpuDevice) {
   }
 
   const stage = new Stage({
-    width: 1280,
-    height: 720,
+    width: job.width ?? 1280,
+    height: job.height ?? 720,
     fps: job.fps ?? 60,
     background: '#F5F5F7',
   });
   compiled.sceneFn(stage);
+  if (job.width && job.height) {
+    stage.setSize(job.width, job.height);
+  }
 
   const duration = stage.duration > 0 ? stage.duration : 5;
 
@@ -991,6 +996,8 @@ Usage:
         from: { type: 'string' },
         to: { type: 'string' },
         frames: { type: 'string' },
+        width: { type: 'string' },
+        height: { type: 'string' },
         resolution: { type: 'string' },
         scale: { type: 'string' },
         shutter: { type: 'string' },
