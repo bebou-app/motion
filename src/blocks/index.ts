@@ -10,3 +10,5 @@ export * from './ditherWaveCard.js';
 export * from './lightRibbon3d.js';
 export * from './paperCutout.js';
 export * from './macroCursor.js';
+export * from './telemetryConsole3d.js';
+export * from './bokehField3d.js';

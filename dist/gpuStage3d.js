@@ -11,7 +11,7 @@
  *  - Linear `rgba16float` HDR stage with midtone-preserving AgX / ACES tone-mapping + IGN dither
  *  - Automatic Canvas 2D fallback when WebGPU is unavailable.
  */
-import { BOKEH_DILATE_WGSL, BOKEH_POST_WGSL, PHYSICAL_BOKEH_WGSL, STAGE3D_COC_WGSL, packBokehUniforms, } from './bokeh.js';
+import { BOKEH_CELLS_WGSL, BOKEH_COMPOSITE_WGSL, BOKEH_GATHER_WGSL, BOKEH_UNIFORM_BYTES, STAGE3D_COC_WGSL, computeBokehPyramidLayout, packBokehUniforms, } from './bokeh.js';
 import { DITHER_WAVE_CARD_WGSL, DITHER_WAVE_UNIFORM_BYTES, DitherWaveCard, packDitherWaveUniforms, } from './blocks/ditherWaveCard.js';
 import { LIGHT_RIBBON_3D_WGSL, LIGHT_RIBBON_UNIFORM_BYTES, LightRibbon3D, packLightRibbonUniforms, } from './blocks/lightRibbon3d.js';
 import { getLiquidGlassMaterialDefaults, LIQUID_GLASS_3D_WGSL, LIQUID_GLASS_UNIFORM_BYTES, LiquidGlass3D, packLiquidGlassUniforms, } from './blocks/liquidGlass3d.js';
@@ -419,43 +419,59 @@ export class GpuStage3D {
     toneUniformBuf = null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     toneBindGroup = null;
-    // Physical Cinema Bokeh pipelines & render targets (active when camera.aperture > 0)
+    // Analytical Multi-Scale Physical Cinema Bokeh pipelines & render targets (active when camera.aperture > 0)
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     cocPipeline = null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    bokehDilateHPipeline = null;
+    bokehCellsPipeline = null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    bokehDilateVPipeline = null;
+    bokehCoarsePipeline = null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    bokehGatherPipeline = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    bokehPostPipeline = null;
+    bokehCompositePipeline = null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     bokehUniformBuf = null;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    bokehNearUniformBuf = null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     cocTex = null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     cocView = null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    cocDilateHTex = null;
+    nearCellLightTex = null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    cocDilateHView = null;
+    nearCellLightView = null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    cocDilateVTex = null;
+    nearCellMomentTex = null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    cocDilateVView = null;
+    nearCellMomentView = null;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    farCellLightTex = null;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    farCellLightView = null;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    farCellMomentTex = null;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    farCellMomentView = null;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    coarseFarTex = null;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    coarseFarView = null;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    coarseNearTex = null;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    coarseNearView = null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     bokehOutTex = null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     bokehOutView = null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    bokehDilateHBindGroup = null;
+    bokehNearCellsBindGroup = null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    bokehDilateVBindGroup = null;
+    bokehFarCellsBindGroup = null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    bokehGatherBindGroup = null;
+    bokehCoarseBindGroup = null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    bokehPostBindGroup = null;
+    bokehCompositeBindGroup = null;
     bokehW = 0;
     bokehH = 0;
     // Epic 3 Look post-process pipelines, uniform buffers, and bindGroups
@@ -676,7 +692,7 @@ export class GpuStage3D {
             size: 16,
             usage: BUF_UNIFORM | BUF_COPY_DST,
         });
-        // Physical Cinema Bokeh pipelines (CoC pre-pass -> separable H/V dilation -> 81-tap polygonal HDR gather)
+        // Analytical Multi-Scale Cell-Pyramid Bokeh pipelines (CoC -> Near/Far moment pyramids -> Half-res coarse L3..L5 -> Full-res fine L0..L2 + composite)
         const cocMod = dev.createShaderModule({ code: STAGE3D_COC_WGSL });
         this.cocPipeline = dev.createRenderPipeline({
             layout: 'auto',
@@ -684,56 +700,49 @@ export class GpuStage3D {
             fragment: {
                 module: cocMod,
                 entryPoint: 'fs_coc',
-                // Direct overwrite (no alpha blend!) so surface signedCoC & viewDepth never mix with void clear depth
                 targets: [{ format: this.stageFormat }],
             },
             primitive: { topology: 'triangle-list', cullMode: 'none' },
         });
-        const dilateMod = dev.createShaderModule({ code: BOKEH_DILATE_WGSL });
-        this.bokehDilateHPipeline = dev.createRenderPipeline({
+        const cellsMod = dev.createShaderModule({ code: BOKEH_CELLS_WGSL });
+        this.bokehCellsPipeline = dev.createRenderPipeline({
             layout: 'auto',
-            vertex: { module: dilateMod, entryPoint: 'vs_post' },
+            vertex: { module: cellsMod, entryPoint: 'vs_post' },
             fragment: {
-                module: dilateMod,
-                entryPoint: 'fs_dilate_h',
-                targets: [{ format: this.stageFormat }],
+                module: cellsMod,
+                entryPoint: 'fs_cells',
+                targets: [{ format: this.stageFormat }, { format: this.stageFormat }],
             },
             primitive: { topology: 'triangle-list' },
         });
-        this.bokehDilateVPipeline = dev.createRenderPipeline({
+        const coarseMod = dev.createShaderModule({ code: BOKEH_GATHER_WGSL });
+        this.bokehCoarsePipeline = dev.createRenderPipeline({
             layout: 'auto',
-            vertex: { module: dilateMod, entryPoint: 'vs_post' },
+            vertex: { module: coarseMod, entryPoint: 'vs_post' },
             fragment: {
-                module: dilateMod,
-                entryPoint: 'fs_dilate_v',
-                targets: [{ format: this.stageFormat }],
+                module: coarseMod,
+                entryPoint: 'fs_gather_coarse',
+                targets: [{ format: this.stageFormat }, { format: this.stageFormat }],
             },
             primitive: { topology: 'triangle-list' },
         });
-        const bokehMod = dev.createShaderModule({ code: PHYSICAL_BOKEH_WGSL });
-        this.bokehGatherPipeline = dev.createRenderPipeline({
+        const compMod = dev.createShaderModule({ code: BOKEH_COMPOSITE_WGSL });
+        this.bokehCompositePipeline = dev.createRenderPipeline({
             layout: 'auto',
-            vertex: { module: bokehMod, entryPoint: 'vs_post' },
+            vertex: { module: compMod, entryPoint: 'vs_post' },
             fragment: {
-                module: bokehMod,
-                entryPoint: 'fs_bokeh',
-                targets: [{ format: this.stageFormat }],
-            },
-            primitive: { topology: 'triangle-list' },
-        });
-        const bokehPostMod = dev.createShaderModule({ code: BOKEH_POST_WGSL });
-        this.bokehPostPipeline = dev.createRenderPipeline({
-            layout: 'auto',
-            vertex: { module: bokehPostMod, entryPoint: 'vs_post' },
-            fragment: {
-                module: bokehPostMod,
-                entryPoint: 'fs_bokeh_post',
+                module: compMod,
+                entryPoint: 'fs_bokeh_composite',
                 targets: [{ format: this.stageFormat }],
             },
             primitive: { topology: 'triangle-list' },
         });
         this.bokehUniformBuf = dev.createBuffer({
-            size: 64,
+            size: BOKEH_UNIFORM_BYTES,
+            usage: BUF_UNIFORM | BUF_COPY_DST,
+        });
+        this.bokehNearUniformBuf = dev.createBuffer({
+            size: BOKEH_UNIFORM_BYTES,
             usage: BUF_UNIFORM | BUF_COPY_DST,
         });
         // Epic 3 Look post-process pipelines
@@ -821,67 +830,101 @@ export class GpuStage3D {
             return;
         }
         this.cocTex?.destroy?.();
-        this.cocDilateHTex?.destroy?.();
-        this.cocDilateVTex?.destroy?.();
+        this.nearCellLightTex?.destroy?.();
+        this.nearCellMomentTex?.destroy?.();
+        this.farCellLightTex?.destroy?.();
+        this.farCellMomentTex?.destroy?.();
+        this.coarseFarTex?.destroy?.();
+        this.coarseNearTex?.destroy?.();
         this.bokehOutTex?.destroy?.();
+        const layout = computeBokehPyramidLayout(w, h);
         this.cocTex = this.device.createTexture({
             size: [w, h, 1],
             format: this.stageFormat,
             usage: TEX_RENDER_ATTACHMENT | TEX_TEXTURE_BINDING,
         });
         this.cocView = this.cocTex.createView();
-        this.cocDilateHTex = this.device.createTexture({
-            size: [w, h, 1],
+        this.nearCellLightTex = this.device.createTexture({
+            size: [layout.atlasW, layout.atlasH, 1],
             format: this.stageFormat,
             usage: TEX_RENDER_ATTACHMENT | TEX_TEXTURE_BINDING,
         });
-        this.cocDilateHView = this.cocDilateHTex.createView();
-        this.cocDilateVTex = this.device.createTexture({
-            size: [w, h, 1],
+        this.nearCellLightView = this.nearCellLightTex.createView();
+        this.nearCellMomentTex = this.device.createTexture({
+            size: [layout.atlasW, layout.atlasH, 1],
             format: this.stageFormat,
             usage: TEX_RENDER_ATTACHMENT | TEX_TEXTURE_BINDING,
         });
-        this.cocDilateVView = this.cocDilateVTex.createView();
+        this.nearCellMomentView = this.nearCellMomentTex.createView();
+        this.farCellLightTex = this.device.createTexture({
+            size: [layout.atlasW, layout.atlasH, 1],
+            format: this.stageFormat,
+            usage: TEX_RENDER_ATTACHMENT | TEX_TEXTURE_BINDING,
+        });
+        this.farCellLightView = this.farCellLightTex.createView();
+        this.farCellMomentTex = this.device.createTexture({
+            size: [layout.atlasW, layout.atlasH, 1],
+            format: this.stageFormat,
+            usage: TEX_RENDER_ATTACHMENT | TEX_TEXTURE_BINDING,
+        });
+        this.farCellMomentView = this.farCellMomentTex.createView();
+        this.coarseFarTex = this.device.createTexture({
+            size: [layout.coarseW, layout.coarseH, 1],
+            format: this.stageFormat,
+            usage: TEX_RENDER_ATTACHMENT | TEX_TEXTURE_BINDING,
+        });
+        this.coarseFarView = this.coarseFarTex.createView();
+        this.coarseNearTex = this.device.createTexture({
+            size: [layout.coarseW, layout.coarseH, 1],
+            format: this.stageFormat,
+            usage: TEX_RENDER_ATTACHMENT | TEX_TEXTURE_BINDING,
+        });
+        this.coarseNearView = this.coarseNearTex.createView();
         this.bokehOutTex = this.device.createTexture({
             size: [w, h, 1],
             format: this.stageFormat,
             usage: TEX_RENDER_ATTACHMENT | TEX_TEXTURE_BINDING | TEX_COPY_SRC,
         });
         this.bokehOutView = this.bokehOutTex.createView();
-        this.bokehDilateHBindGroup = this.device.createBindGroup({
-            layout: this.bokehDilateHPipeline.getBindGroupLayout(0),
+        this.bokehNearCellsBindGroup = this.device.createBindGroup({
+            layout: this.bokehCellsPipeline.getBindGroupLayout(0),
             entries: [
-                { binding: 0, resource: this.sampler },
+                { binding: 0, resource: this.hdrView },
+                { binding: 1, resource: this.cocView },
+                { binding: 2, resource: { buffer: this.bokehNearUniformBuf } },
+            ],
+        });
+        this.bokehFarCellsBindGroup = this.device.createBindGroup({
+            layout: this.bokehCellsPipeline.getBindGroupLayout(0),
+            entries: [
+                { binding: 0, resource: this.hdrView },
                 { binding: 1, resource: this.cocView },
                 { binding: 2, resource: { buffer: this.bokehUniformBuf } },
             ],
         });
-        this.bokehDilateVBindGroup = this.device.createBindGroup({
-            layout: this.bokehDilateVPipeline.getBindGroupLayout(0),
+        this.bokehCoarseBindGroup = this.device.createBindGroup({
+            layout: this.bokehCoarsePipeline.getBindGroupLayout(0),
             entries: [
-                { binding: 0, resource: this.sampler },
-                { binding: 1, resource: this.cocDilateHView },
-                { binding: 2, resource: { buffer: this.bokehUniformBuf } },
+                { binding: 0, resource: this.nearCellLightView },
+                { binding: 1, resource: this.nearCellMomentView },
+                { binding: 2, resource: this.farCellLightView },
+                { binding: 3, resource: this.farCellMomentView },
+                { binding: 4, resource: { buffer: this.bokehUniformBuf } },
             ],
         });
-        this.bokehGatherBindGroup = this.device.createBindGroup({
-            layout: this.bokehGatherPipeline.getBindGroupLayout(0),
+        this.bokehCompositeBindGroup = this.device.createBindGroup({
+            layout: this.bokehCompositePipeline.getBindGroupLayout(0),
             entries: [
                 { binding: 0, resource: this.sampler },
                 { binding: 1, resource: this.hdrView },
                 { binding: 2, resource: this.cocView },
-                { binding: 3, resource: this.cocDilateVView },
-                { binding: 4, resource: { buffer: this.bokehUniformBuf } },
-            ],
-        });
-        this.bokehPostBindGroup = this.device.createBindGroup({
-            layout: this.bokehPostPipeline.getBindGroupLayout(0),
-            entries: [
-                { binding: 0, resource: this.sampler },
-                { binding: 1, resource: this.bokehOutView },
-                { binding: 2, resource: this.cocView },
-                { binding: 3, resource: this.cocDilateVView },
-                { binding: 4, resource: { buffer: this.bokehUniformBuf } },
+                { binding: 3, resource: this.nearCellLightView },
+                { binding: 4, resource: this.nearCellMomentView },
+                { binding: 5, resource: this.farCellLightView },
+                { binding: 6, resource: this.farCellMomentView },
+                { binding: 7, resource: this.coarseFarView },
+                { binding: 8, resource: this.coarseNearView },
+                { binding: 9, resource: { buffer: this.bokehUniformBuf } },
             ],
         });
         this.bokehW = w;
@@ -1194,16 +1237,16 @@ export class GpuStage3D {
             stagePass.draw(6);
         }
         stagePass.end();
-        // 2.5 Physical Cinema-Lens Bokeh (CoC pass -> separable H/V dilation -> 81-tap polygonal HDR gather)
-        if (aperture > 0.001 && this.cocPipeline && this.bokehGatherPipeline) {
+        // 2.5 Analytical Multi-Scale Cell-Pyramid Bokeh (zero stipple, razor-sharp polygonal/circular/anamorphic discs)
+        if (aperture > 0.001 && this.cocPipeline && this.bokehCompositePipeline) {
             this.ensureBokehTargets(targetW, targetH);
-            const bokehBuf = packBokehUniforms(stage.camera.bokeh, targetW, targetH, frameIndex);
-            dev.queue.writeBuffer(this.bokehUniformBuf, 0, bokehBuf);
+            const effectiveBokeh = stage.camera.getEffectiveBokeh(t);
+            dev.queue.writeBuffer(this.bokehUniformBuf, 0, packBokehUniforms(effectiveBokeh, targetW, targetH, frameIndex, 1));
+            dev.queue.writeBuffer(this.bokehNearUniformBuf, 0, packBokehUniforms(effectiveBokeh, targetW, targetH, frameIndex, 0));
             const cocPass = encoder.beginRenderPass({
                 colorAttachments: [
                     {
                         view: this.cocView,
-                        // Clear depth to 16000 (strictly finite in FP16 <= 65504, avoiding 0*Inf = NaN during blend)
                         clearValue: { r: 0, g: 16000, b: 0, a: 0 },
                         loadOp: 'clear',
                         storeOp: 'store',
@@ -1224,35 +1267,67 @@ export class GpuStage3D {
                 cocPass.draw(6);
             }
             cocPass.end();
-            const dilateHPass = encoder.beginRenderPass({
+            const nearCellsPass = encoder.beginRenderPass({
                 colorAttachments: [
                     {
-                        view: this.cocDilateHView,
-                        clearValue: { r: 0, g: 0, b: 16000, a: 1 },
+                        view: this.nearCellLightView,
+                        clearValue: { r: 0, g: 0, b: 0, a: 0 },
+                        loadOp: 'clear',
+                        storeOp: 'store',
+                    },
+                    {
+                        view: this.nearCellMomentView,
+                        clearValue: { r: 0, g: 0, b: 0, a: 0 },
                         loadOp: 'clear',
                         storeOp: 'store',
                     },
                 ],
             });
-            dilateHPass.setPipeline(this.bokehDilateHPipeline);
-            dilateHPass.setBindGroup(0, this.bokehDilateHBindGroup);
-            dilateHPass.draw(3);
-            dilateHPass.end();
-            const dilateVPass = encoder.beginRenderPass({
+            nearCellsPass.setPipeline(this.bokehCellsPipeline);
+            nearCellsPass.setBindGroup(0, this.bokehNearCellsBindGroup);
+            nearCellsPass.draw(3);
+            nearCellsPass.end();
+            const farCellsPass = encoder.beginRenderPass({
                 colorAttachments: [
                     {
-                        view: this.cocDilateVView,
-                        clearValue: { r: 0, g: 0, b: 16000, a: 1 },
+                        view: this.farCellLightView,
+                        clearValue: { r: 0, g: 0, b: 0, a: 0 },
+                        loadOp: 'clear',
+                        storeOp: 'store',
+                    },
+                    {
+                        view: this.farCellMomentView,
+                        clearValue: { r: 0, g: 0, b: 0, a: 0 },
                         loadOp: 'clear',
                         storeOp: 'store',
                     },
                 ],
             });
-            dilateVPass.setPipeline(this.bokehDilateVPipeline);
-            dilateVPass.setBindGroup(0, this.bokehDilateVBindGroup);
-            dilateVPass.draw(3);
-            dilateVPass.end();
-            const bokehPass = encoder.beginRenderPass({
+            farCellsPass.setPipeline(this.bokehCellsPipeline);
+            farCellsPass.setBindGroup(0, this.bokehFarCellsBindGroup);
+            farCellsPass.draw(3);
+            farCellsPass.end();
+            const coarsePass = encoder.beginRenderPass({
+                colorAttachments: [
+                    {
+                        view: this.coarseFarView,
+                        clearValue: { r: 0, g: 0, b: 0, a: 0 },
+                        loadOp: 'clear',
+                        storeOp: 'store',
+                    },
+                    {
+                        view: this.coarseNearView,
+                        clearValue: { r: 0, g: 0, b: 0, a: 0 },
+                        loadOp: 'clear',
+                        storeOp: 'store',
+                    },
+                ],
+            });
+            coarsePass.setPipeline(this.bokehCoarsePipeline);
+            coarsePass.setBindGroup(0, this.bokehCoarseBindGroup);
+            coarsePass.draw(3);
+            coarsePass.end();
+            const compPass = encoder.beginRenderPass({
                 colorAttachments: [
                     {
                         view: this.bokehOutView,
@@ -1262,25 +1337,11 @@ export class GpuStage3D {
                     },
                 ],
             });
-            bokehPass.setPipeline(this.bokehGatherPipeline);
-            bokehPass.setBindGroup(0, this.bokehGatherBindGroup);
-            bokehPass.draw(3);
-            bokehPass.end();
-            // 3x3 tent post-fill directly back into hdrTex (zero extra copy pass!)
-            const bokehPostPass = encoder.beginRenderPass({
-                colorAttachments: [
-                    {
-                        view: this.hdrView,
-                        clearValue: { r: 0, g: 0, b: 0, a: 1 },
-                        loadOp: 'clear',
-                        storeOp: 'store',
-                    },
-                ],
-            });
-            bokehPostPass.setPipeline(this.bokehPostPipeline);
-            bokehPostPass.setBindGroup(0, this.bokehPostBindGroup);
-            bokehPostPass.draw(3);
-            bokehPostPass.end();
+            compPass.setPipeline(this.bokehCompositePipeline);
+            compPass.setBindGroup(0, this.bokehCompositeBindGroup);
+            compPass.draw(3);
+            compPass.end();
+            encoder.copyTextureToTexture({ texture: this.bokehOutTex }, { texture: this.hdrTex }, [targetW, targetH, 1]);
         }
         // 3. Post-process Look (or default AgX/ACES tone-map when look is null or mix <= 0.001) -> swapchain sRGB
         const swapView = this.gpuCtx.getCurrentTexture().createView();
@@ -1907,16 +1968,29 @@ export class GpuStage3D {
         this.refractW = 0;
         this.refractH = 0;
         this.cocTex?.destroy?.();
-        this.cocDilateHTex?.destroy?.();
-        this.cocDilateVTex?.destroy?.();
+        this.nearCellLightTex?.destroy?.();
+        this.nearCellMomentTex?.destroy?.();
+        this.farCellLightTex?.destroy?.();
+        this.farCellMomentTex?.destroy?.();
+        this.coarseFarTex?.destroy?.();
+        this.coarseNearTex?.destroy?.();
         this.bokehOutTex?.destroy?.();
         this.bokehUniformBuf?.destroy?.();
+        this.bokehNearUniformBuf?.destroy?.();
         this.cocTex = null;
         this.cocView = null;
-        this.cocDilateHTex = null;
-        this.cocDilateHView = null;
-        this.cocDilateVTex = null;
-        this.cocDilateVView = null;
+        this.nearCellLightTex = null;
+        this.nearCellLightView = null;
+        this.nearCellMomentTex = null;
+        this.nearCellMomentView = null;
+        this.farCellLightTex = null;
+        this.farCellLightView = null;
+        this.farCellMomentTex = null;
+        this.farCellMomentView = null;
+        this.coarseFarTex = null;
+        this.coarseFarView = null;
+        this.coarseNearTex = null;
+        this.coarseNearView = null;
         this.bokehOutTex = null;
         this.bokehOutView = null;
         this.bokehW = 0;

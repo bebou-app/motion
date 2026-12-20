@@ -212,6 +212,7 @@ export class Camera3D {
   public readonly roll = new Prop<number>(0, 'number');
   public readonly focusDistance = new Prop<number>(1000, 'number');
   public readonly aperture = new Prop<number>(0, 'number');
+  public readonly bokehCurvature = new Prop<number>(DEFAULT_CAMERA_BOKEH.bladeCurvature, 'number');
   public readonly shutterAngle = new Prop<number>(180, 'number');
 
   public readonly position: Vec3PropProxy;
@@ -401,7 +402,17 @@ export class Camera3D {
   /** Configures physical cinema-lens bokeh optics (polygonal iris blades, anamorphic oval squeeze, cat's-eye, rim, HDR highlight gain, LoCA). */
   setBokeh(opts: CameraBokehOptions): this {
     this.bokeh = resolveCameraBokeh({ ...this.bokeh, ...opts });
+    if (opts.bladeCurvature !== undefined) {
+      this.bokehCurvature.setInitial(this.bokeh.bladeCurvature);
+    }
     return this;
+  }
+
+  /** Evaluates effective bokeh configuration at time `t` (incorporating animated `bokehCurvature`). */
+  getEffectiveBokeh(t?: number): ResolvedCameraBokeh {
+    const curv = clamp(this.evalProp(this.bokehCurvature, t), 0.02, 1.0);
+    if (Math.abs(curv - this.bokeh.bladeCurvature) < 1e-5) return this.bokeh;
+    return { ...this.bokeh, bladeCurvature: curv };
   }
 
   /** Automatically tracks `focusDistance` to a static point or moving `Node3D` (pass `null` to disable). */
@@ -537,6 +548,7 @@ export class Camera3D {
       this.roll,
       this.focusDistance,
       this.aperture,
+      this.bokehCurvature,
       this.shutterAngle,
     ];
   }

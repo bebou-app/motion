@@ -69,6 +69,7 @@ export declare class Camera3D {
     readonly roll: Prop<number>;
     readonly focusDistance: Prop<number>;
     readonly aperture: Prop<number>;
+    readonly bokehCurvature: Prop<number>;
     readonly shutterAngle: Prop<number>;
     readonly position: Vec3PropProxy;
     readonly target: Vec3PropProxy;
@@ -95,6 +96,8 @@ export declare class Camera3D {
     flyThrough(portalNode: Node3D, nextTarget: Node3D | Vec3, opts?: FlyThroughOptions): Action;
     /** Configures physical cinema-lens bokeh optics (polygonal iris blades, anamorphic oval squeeze, cat's-eye, rim, HDR highlight gain, LoCA). */
     setBokeh(opts: CameraBokehOptions): this;
+    /** Evaluates effective bokeh configuration at time `t` (incorporating animated `bokehCurvature`). */
+    getEffectiveBokeh(t?: number): ResolvedCameraBokeh;
     /** Automatically tracks `focusDistance` to a static point or moving `Node3D` (pass `null` to disable). */
     focusOn(nodeOrPoint: Node3D | Vec3 | null): this;
     /** Evaluates effective optical focus distance along camera forward axis at time `t`. */
