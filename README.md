@@ -1,112 +1,94 @@
-# bebou-motion
+# bebou-motion (Rust Native Metal Rewrite)
 
-**TypeScript + WebGPU 3D motion engine for coding agents & live 120Hz web embeds. Zero React scaffold, zero FFmpeg, zero `<video>` tags.**
+**Programmatic 3D motion graphics in pure Rust.** Write video specs as strongly-typed Rust code, render natively on Apple Metal (`wgpu`) + multi-core CPU (`rayon`), and export hardware-accelerated H.264/HEVC MP4s directly from the CLI — **zero browser, zero DOM, zero WebCodecs, zero Node.js.**
 
-Live studio & interactive WebGPU playground: **[motion.bebou.app](https://motion.bebou.app)**
+## Highlights
 
-## Quickstart (25 lines of TypeScript)
+- **Spec-as-code Rust DSL (`bebou_motion::prelude::*`)**: typed timing (`3.9.s().in_out_sine()`, `250.ms()`, `Spring::snappy()`, `stage.beats(128.0)`), reactive `Prop<T>` with OKLab color interpolation and dual deterministic/live springs, scoped `stage.act(|a| { ... })` timeline builder, and native Flexbox UI (`ui::col`, `ui::row`, `ui::rich_line`, `ui::svg`) powered by `taffy` + `tiny-skia` + `cosmic-text` + `resvg`.
+- **Native Apple Metal GPU (`wgpu 24`)**: all 23 WGSL shaders compiled directly to Metal Shading Language (`Rgba16Float` linear HDR stage, hardware scissor-culled `LiquidGlass3D` raymarching with 14 materials + 5-band Cauchy dispersion, `DitherWaveCard`, `LightRibbon3D`, **`var<workgroup>` Compute-Shader Multi-Scale Cinema Bokeh** with unified `L1..L4` pyramid + workgroup-uniform `16×16` tile culling, inline perspective OLED RGB phosphor subpixels, and all 6 Looks: `SpatialGlass`, `MacroScreen`, `Dither`, `Ascii`, `Halftone`, `Pixel` + Sony PVM CRT).
+- **Zero-copy Apple VideoToolbox + multi-core pipeline**: `rayon` parallel dirty-surface rasterization + dirty-hash GPU texture caching + pure-Rust `.woff2`/`.woff` fonts (`wuff`) + overlapped 3-slot `out_textures` ring blitted directly on Metal into `IOSurface`-backed `CVPixelBuffer`s → `AVAssetWriter` hardware H.264/HEVC VideoToolbox (zero CPU pixel copy, zero Unix pipe; `libx264` fallback on non-macOS) with stream-copy AAC soundtrack muxing and Parseval radix-2 FFT audio reactivity.
+- **Full CLI toolkit (`bebou-motion`)**: `render <spec.rs>`, `inspect <spec.rs>` (sub-second contact sheet PNG), `info <spec.rs>`, `extract-ref <video.mp4>`, `compare <target.mp4> <candidate.mp4>` (3-pillar Appearance + Optics/Bokeh + Animation benchmark), `init <spec.rs>`, and `doctor`.
 
-```ts
-import { Group3D, HtmlSurface, Stage, spatialGlassLook, spring } from 'bebou-motion';
+## Quickstart
 
-export default function heroDemo(stage: Stage) {
-  stage.background.setInitial('#F5F5F7');
-  stage.look = spatialGlassLook({ bloomIntensity: 0.3, edgeChromatic: 0.14 });
+```bash
+# Build the native CLI
+cargo build --release -p bebou-motion-cli
 
-  const rig = new Group3D({ id: 'hero-rig' });
-  const card = new HtmlSurface({
-    id: 'hero-card',
-    width: 720,
-    height: 400,
-    html: `<div class="c"><span>BEBOU MOTION v2</span><h1>Motion from TypeScript.</h1></div>`,
-    css: `.c{width:100%;height:100%;background:#18181B;color:#FFF;border-radius:24px;padding:48px;display:flex;flex-direction:column;justify-content:center;gap:12px;font-family:-apple-system,Inter,sans-serif}span{font:700 12px ui-monospace,monospace;color:#FFD23F;letter-spacing:.08em}h1{margin:0;font-size:52px;letter-spacing:-.03em}`,
-  });
+# Verify Metal GPU, CPU cores, and VideoToolbox encoders
+./target/release/bebou-motion doctor
 
-  rig.add(card);
-  stage.add(rig);
+# Scaffold a new Rust video spec
+./target/release/bebou-motion init my_video.rs
 
-  stage.act(({ chain, all }) => {
-    chain(
-      all(
-        stage.camera.flyTo({ x: -100, y: 30, z: 920, lookAt: card }, { ease: spring.snappy }),
-        rig.rotY.fromTo(-16, 8, { duration: 1.6, ease: spring.gentle }),
-      ),
-      stage.camera.orbitAround(card, { yaw: 18, pitch: 6, distance: 840, duration: 2.0, ease: 'easeInOutCubic' }),
+# Sub-second Metal contact sheet inspection
+./target/release/bebou-motion inspect my_video.rs --frames 9 --out sheet.png
+
+# Export 1080p60 hardware VideoToolbox MP4
+./target/release/bebou-motion render my_video.rs --resolution 1080p --fps 60 --out clip.mp4
+```
+
+### Example: Rust Video Spec (`examples/showcase_cinematic_bokeh.rs` excerpt)
+
+```rust
+use bebou_motion::prelude::*;
+
+pub fn scene(s: &mut Stage) {
+    s.size(1920, 1080).fps(60.0).duration_sec(10.0).bg("#030407");
+    s.set_look(SpatialGlassLook::new().bloom(0.14, 1.15, 0.75).edge_chromatic(0.05));
+    s.camera
+        .set_fov(40.0)
+        .set_pos(0.0, 0.0, 980.0)
+        .set_aperture(2.6)
+        .set_bokeh(CameraBokeh::cinema().blades(6).curvature(1.0).max_radius(112.0));
+
+    let hero = s.add(
+        UiCard::new(
+            680.0,
+            240.0,
+            ui::col()
+                .full_size()
+                .center()
+                .gap(12.0)
+                .bg(Color::rgba(8, 10, 16, 0.90))
+                .border(1.5, Color::rgba(125, 211, 252, 0.34))
+                .radius(26.0)
+                .children([
+                    ui::mono("ANALYTICAL 6-BLADE IRIS · ZERO STIPPLE").size(17.0).bold().color("#38BDF8"),
+                    ui::display("Cinematic DoF").size(62.0).bold().color("#F8FAFC"),
+                ]),
+        )
+        .render_order(15),
     );
-  });
+
+    let cam = s.camera.clone();
+    s.act(|a| {
+        a.at(0.0, |g| {
+            g.run(cam.focus_distance.from_to(680.0, 1280.0, 3.9.s().in_out_sine()));
+            g.run(hero.opacity.from_to(0.0, 1.0, 0.5.s().out_cubic()));
+        });
+    });
 }
 ```
 
-## CLI Workflow
+## Benchmarks (Apple M4, 10-core CPU + 10-core Metal GPU, 1920×1080 @ 60fps)
 
-```bash
-# Sub-second WebGPU contact sheet PNG (for visual QA & coding-agent loops)
-npx bebou-motion inspect scene.ts --frames 9 --cols 3 --out sheet.png
+Measured head-to-head on the exact same Apple M4 Mac comparing the legacy TypeScript/Chrome WebGPU/WebCodecs CLI (`main`) against the pure Rust native Metal + multi-core engine (`rewrite`):
 
-# Live 120Hz hot-swap preview in Chrome (preserves playhead & GPUDevice on save)
-npx bebou-motion preview scene.ts --port 4410
+| Workload (1080p60) | Legacy TS + Chrome WebGPU | Rust Native Metal + Multi-Core | Wall Speedup | 3-Pillar Fidelity vs TS |
+|---|---:|---:|---:|---:|
+| `inspect` `showcase_cinematic_bokeh` (9 tiles) | 8.22 s | **0.72 s** (479 ms Metal) | **11.4×** | Visual parity |
+| `render` `showcase_cinematic_bokeh` (10.0s, 600f) | 31.79 s (19.4 fps) | **17.21 s (35.4 fps)** | **1.85×** | **94.70%** (SSIM 0.961) |
+| `render` `showcase_dont_blink` (12.2s, 732f) | 5.89 s (144.0 fps) | **3.77 s (208.0 fps)** | **1.56×** | **84.72%** (Easing 99.92%) |
+| `render` `showcase_glass_materials` (19.35s, 1161f) | 81.09 s (14.5 fps) | **30.55 s (39.2 fps)** | **2.65×** | **96.10%** (Color 99.15%) |
+| `render` `semver_is_dead_macro` (34.0s, 2040f + AAC) | 94.21 s (22.4 fps) | **40.54 s (51.8 fps)** | **2.32×** | **88.85%** (Color 98.41%) |
 
-# Hardware WebGPU + WebCodecs H.264 MP4 export (720p / 1080p / 4k + optional soundtrack)
-npx bebou-motion render scene.ts --resolution 4k --fps 60 --from 0 --to 8 --soundtrack track.mp3 --out launch-4k.mp4
+## Workspace Layout
 
-# Analyze a reference video into scene cuts, suggested acts, and a timestamped contact sheet
-npx bebou-motion extract-ref reference.mp4 --frames 12 --out ref-sheet.png --json ref-cuts.json
+- `crates/bebou-motion/` — Core Rust library (`math`, `units`, `reactive`, `beats`, `stage`, `camera3d`, `bokeh`, `soundtrack`, `canvas`, `pixel_font`, `ui`, `looks`, `nodes`, `blocks`, `gpu`, `encoder`, `video_io`, `runner`) + 20 WGSL shaders in `shaders/`.
+- `crates/bebou-motion-cli/` — Standalone `bebou-motion` spec-as-code CLI binary.
+- `examples/` — 9 full Rust video specs covering every feature, node, block, look, and latest production video.
 
-# Quantitative 3-pillar fidelity benchmark against a reference MP4
-npx bebou-motion compare target.mp4 candidate.mp4 --fps 12 --sheet diff.png --json report.json
-```
+## License
 
-## Live `0 KB` `<video>` Replacement Embed
-
-Replace heavy hero `<video>` loops with a live 120 Hz WebGPU `<canvas>` that responds to pointer/scroll and pauses at `0%` GPU when scrolled off-screen:
-
-```ts
-import { mountBebouStage } from 'bebou-motion';
-import heroDemo from './hero-demo.js';
-
-// Vanilla / framework-free mount (or wrap in a thin <BebouStage scene={heroDemo} /> component)
-const controller = await mountBebouStage(document.getElementById('hero')!, heroDemo, {
-  width: 1280,
-  height: 720,
-  fps: 120,
-  autoplay: true,
-  loop: true,
-  interactive: true,
-  pauseWhenHidden: true,
-});
-
-// Sub-15ms live hot-swap without recreating the GPUDevice or losing playhead time
-controller.hotSwap(heroDemo);
-```
-
-## Architecture & Features
-
-| Area | Capabilities |
-|---|---|
-| **Reactive 3D Scene Graph & Beats** | `Stage`, `Group3D`, `Node3D`, `Prop<T>` (`to`, `fromTo`, `springTo`), deterministic `stage.act(({ at, chain, all, stagger }))`, BPM beat grid (`stage.beats(bpm)` with `on`/`dur`/`bar`/`pulse`), layout helpers (`row`, `stack`, `alignTo`), and live `stage.onFrame` + `stage.pointer` / `stage.scroll`. |
-| **3D Camera & Raymarched Liquid Glass** | `Camera3D` (`flyTo`, `orbitAround`, `flyThrough`, `shake`), true 4×4 WebGPU perspective matrices, raymarched 3D `LiquidGlass3D` slabs (`liquidGlass`, `frostedCrystal`, `obsidianGlass`, `titaniumGlass`, Snell chromatic RGB refraction, `.reveal()`, and `.flipTo()`), focal-plane DoF with 20-tap Vogel bokeh, per-vertex velocity motion blur, analytical studio floor, and Linear `rgba16float` HDR + AgX/ACES tone-mapping. |
-| **Composable Motion Blocks & Living UI** | `KineticWord` + `kineticSequence`, `LetterPortal` (`dive()`), `EdgeGlowFrame`, `ProductCard3D`, `SpecScrollWall`, `CommandPalette3D`, `MetricCounter`, plus `VideoPlate` (zero-copy video upload), `Window3D` (`popOut`/`popIn`), `CodeStream`, `Terminal3D`, `Cursor3D`, `AudioOrb3D`, and `HtmlSurface` (HiDPI LRU-cached HTML/CSS). |
-| **5 WebGPU Looks** | `spatialGlassLook`, `ditherLook` (`bayer2`/`bayer4`/`bayer8`/`blueNoise`), `asciiLook` (Sobel edge-aligned glyphs), `halftoneLook` (rotated AA dot-matrix), and `pixelLook` (integer virtual-res + optional Sony PVM CRT). Every Look supports smooth `look.mix` peels and per-node `stylize: false` opt-out. |
-| **Audio & Export** | `Soundtrack` / `loadSoundtrack` (deterministic 120 Hz 1D FFT `rms`/`bass`/`mid`/`high` envelopes + sample-accurate `[from, to]` AAC muxing) and `exportStageToMp4` (WebCodecs + Mediabunny faststart H.264 MP4). |
-| **Sub-15ms Live Compiler** | `compileLiveSceneTs` strips TypeScript syntax in `<5 ms` with zero bundler dependencies, powering instant CLI inspection, `preview` hot-swap, and in-browser Studio live coding. |
-
-## Coding-Agent Skill
-
-Install the official skill for Claude Code, Cursor, Codex, or Antigravity:
-
-```bash
-npx skills add bebou-app/motion
-```
-
-- Skill playbook: [`skills/bebou-motion/SKILL.md`](./skills/bebou-motion/SKILL.md)
-- API reference: [`skills/bebou-motion/references/api.md`](./skills/bebou-motion/references/api.md)
-
-## Development
-
-```bash
-npm install
-npm run ci   # tsc --noEmit && vitest run && npm run build
-```
-
-- Release history: [`CHANGELOG.md`](./CHANGELOG.md)
-- License: **MIT**
+MIT

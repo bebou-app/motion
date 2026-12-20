@@ -1,281 +1,142 @@
 ---
 name: bebou-motion
-description: Author, inspect, preview, and render high-performance 60/120fps 3D TypeScript + WebGPU motion graphics and live interactive web embeds using bebou-motion v2 (reactive Stage/Prop<T>/act() scene graph, beat-synced composable blocks, raymarched 3D LiquidGlass3D, Living UI 3D nodes, 5 stylized WebGPU Looks, and WebCodecs MP4 export).
+description: Author, inspect, and render high-performance 60/120fps 3D programmatic motion graphics in pure Rust + native Apple Metal (`wgpu`) using `bebou-motion` (strongly-typed Rust scene DSL, reactive `Stage`/`Prop<T>`/`act()` scene graph, `BeatGrid`, native Flexbox UI via `taffy`+`cosmic-text`+`tiny-skia`+`resvg`, raymarched 3D `LiquidGlass3D`, Compute-Shader Cinema Bokeh, all 6 Looks, and zero-copy Apple VideoToolbox MP4 export — zero browser).
 ---
 
-# Bebou Motion v2 — Coding-Agent Workflow
+# Bebou Motion (Rust Native Metal) — Coding-Agent Workflow
 
-Use `bebou-motion` v2 whenever you need a product launch reel, changelog demo, technical explainer, animated UI showcase, or a `0 KB` `<video>` replacement interactive hero.
+Use `bebou-motion` whenever you need a product launch reel, code walkthrough, physics explainer, macro OLED engineering clip, or 9:16 vertical short — rendered **100% natively on Apple Metal + multi-core CPU with zero browser, zero DOM, and zero Node.js**.
 
-- **Zero React scaffold, zero FFmpeg, zero `<video>` tags** — author 30–50 lines of clean TypeScript (`export default function scene(stage: Stage)`), inspect a sub-second WebGPU contact sheet PNG, and export hardware H.264 MP4 or mount live at 120 Hz via `mountBebouStage`.
-- Full API reference: [`references/api.md`](./references/api.md).
+- **Spec-as-code in Rust**: author a clean `.rs` scene exposing `pub fn scene(s: &mut Stage)` (using `use bebou_motion::prelude::*;`), inspect a sub-second Metal contact sheet PNG (`~0.5–0.8s`), and export zero-copy hardware H.264/HEVC VideoToolbox MP4s.
+- **CLI binary**: `~/Code/bebou-app/motion/target/release/bebou-motion` (build once with `cargo build --release -p bebou-motion-cli` in `~/Code/bebou-app/motion`).
 
 ## Fast Agent Iteration Loop
 
 1. **Optional — Analyze a reference video** (extracts scene cuts, suggested act boundaries, and a timestamped contact sheet):
    ```bash
-   npx bebou-motion extract-ref reference.mp4 --frames 12 --out ref-sheet.png --json ref-cuts.json
+   bebou-motion extract-ref reference.mp4 --frames 12 --out ref-sheet.png --json ref-cuts.json
    ```
-2. **Author a 30–50 line TypeScript scene** (`scene.ts`) exporting `export default function (stage: Stage) { ... }`.
-3. **Inspect visually before rendering** (mandatory — generates a timestamped WebGPU contact sheet PNG in `<400ms` after Chrome warm-up):
+2. **Scaffold or author a Rust scene (`scene.rs`)**:
    ```bash
-   npx bebou-motion inspect scene.ts --frames 9 --cols 3 --out sheet.png
+   bebou-motion init scene.rs
    ```
-   Open `sheet.png` and verify typography readability, framing, depth-of-field focus, contrast, and zero clipping/overlap. Iterate on `scene.ts` and re-run `inspect` until every tile is clean.
-4. **Live 120 Hz hot-swap preview** (optional interactive tuning):
+   A minimal spec only needs `use bebou_motion::prelude::*;` and `pub fn scene(s: &mut Stage) { ... }`. (If you also want `cargo run --release --example`, add `fn main() -> anyhow::Result<()> { bebou_motion::run_scene("name", scene) }`.)
+3. **Inspect visually before rendering** (mandatory — generates a timestamped Metal contact sheet PNG in `<1s` warm):
    ```bash
-   npx bebou-motion preview scene.ts --port 4410
+   bebou-motion inspect scene.rs --frames 9 --cols 3 --out sheet.png
    ```
-5. **Export final hardware H.264 MP4** (720p, 1080p, or 4K, optional time slice and external `.mp3`/`.wav` soundtrack):
+   Open `sheet.png` via `read_file` and verify typography legibility, framing, DoF focus, contrast, and zero clipping/overlap. Iterate on `scene.rs` until every tile is clean.
+4. **Render final hardware MP4** (zero-copy `CVPixelBuffer` → Apple `VideoToolbox` H.264/HEVC on macOS, or `--encoder x264`; optional `--from`/`--to` slice and `--soundtrack` AAC mux + real FFT reactivity):
    ```bash
-   npx bebou-motion render scene.ts --resolution 4k --fps 60 --from 0 --to 10 --soundtrack track.mp3 --out launch-4k.mp4
+   bebou-motion render scene.rs --resolution 1080p --fps 60 --soundtrack track.wav --out clip.mp4
+   ```
+   For native 9:16 2K vertical Shorts, set `s.size(1440, 2560)` (or pass `--width 1440 --height 2560`).
+5. **Optional — 3-pillar fidelity comparison against a reference MP4**:
+   ```bash
+   bebou-motion compare reference.mp4 clip.mp4 --sheet diff.png --bokeh-sheet bokeh.png --json report.json
    ```
 
 ## Human Reading-Speed Pacing (WPM Rule) & Motion Taste
 
 Never flash text faster than a human can read it:
 
-- **Target ~180–200 WPM** (~0.32 s per word) plus **0.6 s** of visual settle time after the reveal animation finishes.
-- Formula: `holdSeconds >= Math.max(1.2, wordCount * 0.32 + 0.6)`.
-- Headlines (3–6 words): hold **1.8–2.5 s** fully readable before cutting (except deliberate beat-locked kinetic flash counts like `3 / 2 / 1` via `kineticSequence`).
-- UI cards / code blocks (10–20 words): hold **3.5–5.0 s** and spotlight the active area with `CodeStream.focusLines`, `Cursor3D`, or `stage.camera.flyTo`.
-- **Volumetric 3D & transition taste rule**: prefer `LiquidGlass3D` (true raymarched volumetric 3D slabs with real depth, beveled edges, and live Snell chromatic refraction) over flat tilted quads for hero 3D objects, and use hard beat-locked cuts (`stage.beats(bpm)`) or continuous 3D physical transforms (`LiquidGlass3D.flipTo()`, `LetterPortal.dive()`, `Camera3D.flyTo()`) instead of PowerPoint-style particle dissolves.
-- **Mandatory visual QA**: always run `bebou-motion inspect <scene.ts> --frames 9 --out sheet.png` and visually inspect the generated PNG before running `bebou-motion render`.
+- **Target ~180–200 WPM** (`~0.32s` per word) plus **`0.6s`** of visual settle time after reveal animations finish:
+  `hold_sec >= (words as f64 * 0.32 + 0.6).max(1.2)`.
+- Headlines (3–6 words): hold **1.8–2.5 s** fully readable before cutting (except beat-locked kinetic flashes via `kinetic_sequence`).
+- Code / UI cards (10–20 words): hold **3.5–5.0 s** and guide attention with `CodeStream::focus_lines`, `Cursor3D` / `MacroCursor`, or `s.camera.fly_to(...)`.
+- **Volumetric 3D & transitions**: prefer raymarched `LiquidGlass3D` (14 curated/legacy materials, `.flip_to()`, `.reveal()`), beat-locked cuts (`s.beats(bpm)`), `DitherWaveCard`, `MacroScreenLook::pulse_glitch()`, and continuous 3D camera moves over flat dissolves.
+- **No low-res shortcuts**: all glows, bokeh, lighting, and glass must remain analytical WGSL shaders; all UI/text must be native vector/Flexbox/SVG (`ui::*` / `Canvas2D`).
 
----
+## Core Rust DSL Patterns
 
-## Pattern 1: Raw `.mp4` Screen Capture → 3D Spatial Glass Launch Video
+### Pattern 1: Ergonomic Timing, Flexbox UI & Cinema Bokeh
 
-Wrap a raw screen recording in a `Window3D` + `VideoPlate`, guide attention with `Cursor3D`, orbit with `Camera3D.orbitAround`, and cut cleanly on beat into a raymarched `LiquidGlass3D` outro slab.
+```rust
+use bebou_motion::prelude::*;
 
-```ts
-import {
-  Cursor3D,
-  Group3D,
-  LiquidGlass3D,
-  Stage,
-  VideoPlate,
-  Window3D,
-  spatialGlassLook,
-  spring,
-  type VideoPlateSource,
-} from 'bebou-motion';
+pub fn scene(s: &mut Stage) {
+    s.size(1920, 1080).fps(60.0).duration_sec(6.0).bg("#030407");
+    s.set_look(SpatialGlassLook::new().bloom(0.14, 1.15, 0.75).edge_chromatic(0.05));
+    s.camera
+        .set_fov(40.0)
+        .set_pos(0.0, 0.0, 980.0)
+        .set_aperture(2.2)
+        .set_bokeh(CameraBokeh::cinema().blades(6).curvature(0.22).max_radius(96.0));
 
-export default function productLaunch(stage: Stage, clipSource?: VideoPlateSource) {
-  const beat = stage.beats(120);
-  stage.background.setInitial('#F5F5F7');
-  stage.look = spatialGlassLook({
-    bloomIntensity: 0.32,
-    edgeChromatic: 0.14,
-    rimSpecular: 0.6,
-  });
-
-  const rig = new Group3D({ id: 'hero-rig', z: 0 });
-  const win = new Window3D({
-    id: 'app-window',
-    title: 'bebou.app — Live Demo',
-    chrome: 'macos',
-    theme: 'light',
-    width: 960,
-    height: 600,
-  });
-
-  if (clipSource) {
-    const plate = new VideoPlate({
-      id: 'screen-capture',
-      source: clipSource,
-      width: 928,
-      height: 528,
-      y: -18,
-      z: 6,
-      radius: 12,
-    });
-    win.add(plate);
-  }
-
-  const cursor = new Cursor3D({ id: 'cursor', x: -320, y: -160, z: 40, rippleColor: '#D3336A' });
-  const outro = new LiquidGlass3D({
-    id: 'outro-slab',
-    material: 'obsidianGlass',
-    kicker: 'BEBOU MOTION V2',
-    title: 'Ship 3D motion in 40 lines.',
-    subtitle: 'Raymarched 3D Liquid Glass · 120 Hz WebGPU',
-    pills: ['0 KB <video>', '4K60 MP4', 'MIT'],
-    accent: '#FFD23F',
-    width: 880,
-    height: 380,
-    depth: 68,
-    bevel: 20,
-    rotY: -18,
-    rotX: 8,
-    opacity: 0,
-  });
-
-  rig.add(win, cursor);
-  stage.add(rig, outro);
-
-  stage.act(({ chain, all }) => {
-    chain(
-      all(
-        stage.camera.flyTo({ x: -120, y: 40, z: 980, lookAt: win }, { ease: spring.snappy }),
-        win.rotY.fromTo(-18, -6, { duration: beat.dur(2), ease: spring.gentle }),
-      ),
-      cursor.click(win, { offsetX: 140, offsetY: 60, duration: beat.dur(1.5) }),
-      stage.camera.orbitAround(win, { yaw: 24, pitch: 8, distance: 860, duration: beat.dur(4), ease: 'easeInOutCubic' }),
-      all(
-        win.opacity.to(0, { duration: 0 }),
-        cursor.opacity.to(0, { duration: 0 }),
-        outro.reveal({ duration: beat.dur(2), fromZ: -100, fromRotY: -26, fromRotX: 10 }),
-        outro.rotY.to(12, { duration: beat.dur(4), ease: 'easeInOutCubic' }),
-        stage.camera.flyTo({ x: 0, y: 0, z: 900, lookAt: outro }, { duration: beat.dur(3), ease: spring.gentle }),
-      ),
+    let bokeh = s.add(BokehField3D::tidal());
+    let card = s.add(
+        UiCard::new(
+            720.0,
+            260.0,
+            ui::col()
+                .full_size()
+                .center()
+                .gap(12.0)
+                .bg(Color::rgba(8, 10, 16, 0.92))
+                .border(1.5, Color::rgba(56, 189, 248, 0.36))
+                .radius(24.0)
+                .children([
+                    ui::mono("RUST + APPLE METAL").size(16.0).bold().tracking_em(0.14).color("#38BDF8"),
+                    ui::display("Zero Browser.").size(60.0).bold().tracking_em(-0.03).color("#F8FAFC"),
+                ]),
+        )
+        .render_order(15),
     );
-  });
 
-  return { rig, win, cursor, outro };
+    let cam = s.camera.clone();
+    s.act(|a| {
+        a.at(0.0, |g| {
+            g.run(cam.focus_distance.from_to(720.0, 1180.0, 5.8.s().in_out_sine()));
+            g.run(cam.x.from_to(-90.0, 90.0, 5.8.s().in_out_sine()));
+            g.run(card.opacity.from_to(0.0, 1.0, 0.5.s().out_cubic()));
+        });
+    });
+    let _ = bokeh;
 }
 ```
 
----
+### Pattern 2: Beat-Synced Raymarched `LiquidGlass3D` + `flip_to()`
 
-## Pattern 2: Beat-Synced Keynote Reel with `stage.beats(bpm)`, Composable Blocks & `LiquidGlass3D.flipTo()`
+```rust
+use bebou_motion::prelude::*;
 
-Combine `stage.beats(128)`, `KineticWord` + `kineticSequence`, `LetterPortal.dive()`, `SpecScrollWall`, `EdgeGlowFrame`, and a continuous 3D physical `LiquidGlass3D.flipTo()` (or start in `ditherLook` with a `stylize: false` badge and peel `look.mix` `1 → 0`).
+pub fn scene(s: &mut Stage) {
+    let beat = s.beats(128.0);
+    s.bg("#09090B");
+    s.set_look(SpatialGlassLook::new().bloom_intensity(0.42));
 
-```ts
-import {
-  EdgeGlowFrame,
-  KineticWord,
-  kineticSequence,
-  LetterPortal,
-  LiquidGlass3D,
-  SpecScrollWall,
-  spatialGlassLook,
-  spring,
-  Stage,
-} from 'bebou-motion';
+    let slab = s.add(LiquidGlass3D::new(LiquidGlass3DOptions {
+        material: LiquidGlassMaterial::Liquid,
+        kicker: Some("BEBOU MOTION".into()),
+        title: Some("Metal".into()),
+        subtitle: Some("Raymarched 3D Liquid Glass".into()),
+        width: 540.0,
+        height: 540.0,
+        depth: 96.0,
+        ..Default::default()
+    }));
 
-export default function keynoteReel(stage: Stage) {
-  const beat = stage.beats(128);
-  stage.background.setInitial('#09090B');
-  stage.look = spatialGlassLook({ bloomIntensity: 0.42, edgeChromatic: 0.08, rimSpecular: 0 });
-
-  const glow = new EdgeGlowFrame({ thickness: 56, opacity: 1 });
-  const refractBg = new KineticWord({ text: '120 HZ', gradient: ['#FFD23F', '#F97316', '#EC4899'], fontSize: 300, y: 48, z: -160, opacity: 0 });
-  const prism = new LiquidGlass3D({
-    material: 'liquidGlass',
-    kicker: 'BEBOU MOTION V2',
-    title: 'WebGPU',
-    subtitle: '3D RAYMARCHED LIQUID GLASS',
-    accent: '#F97316',
-    width: 540,
-    height: 540,
-    depth: 96,
-    bevel: 26,
-    ior: 1.54,
-    dispersion: 0.52,
-    frost: 0.3,
-    z: 40,
-    opacity: 0,
-  });
-  const portal = new LetterPortal({ word: 'Motion', focusIndex: 4, theme: 'light', fontSize: 280 });
-  const specs = new SpecScrollWall({
-    lines: ['4x4 WebGPU 3D camera', 'Raymarched 3D Liquid Glass', 'Live Snell chromatic refraction', '4K60 WebCodecs MP4'],
-    highlightIndex: 1,
-    fontSize: 66,
-    opacity: 0,
-  });
-
-  const flash = kineticSequence(stage, beat, [
-    { text: "Don't blink.", beats: 0.75, theme: 'dark' },
-    { text: 'Zero React.', beats: 0.9, theme: 'light' },
-    { text: 'Pure WebGPU.', beats: 1.0, theme: 'dark', accentIcon: 'bolt', gradient: ['#FFD23F', '#F97316', '#EC4899'] },
-  ], { startBeat: 0, punchScale: 1.1 });
-
-  stage.add(refractBg, glow, prism, portal, specs);
-
-  stage.act(({ all }) => [
-    flash,
-    beat.on(3.0, portal.dive(stage, { duration: beat.dur(2.0), holdRatio: 0.16, nextBg: '#09090B' })),
-    beat.on(5.2, specs.scroll({ duration: beat.dur(3.0), ease: 'easeInOutCubic' })),
-    beat.on(8.5, all(
-      glow.ignite({ duration: beat.dur(0.75) }),
-      refractBg.opacity.to(0.6, { duration: 0.2 }),
-      prism.reveal({ duration: beat.dur(1.2), fromRotY: -28, fromRotX: 14, fromZ: -80 }),
-      prism.rotY.fromTo(-24, 20, { duration: beat.dur(3.5), ease: 'easeInOutCubic' }),
-    )),
-    beat.on(12.2, all(
-      // Physically reshape & 360° flip the exact same volumetric slab into the closing CTA card
-      prism.flipTo({
-        width: 1020, height: 420, depth: 56, rotY: 6, rotX: 3, turns: 1,
-        kicker: 'OPEN SOURCE · TYPESCRIPT', title: 'motion.bebou.app',
-        subtitle: 'Runs live at 120 Hz WebGPU. Exports MP4 in seconds.',
-        pills: ['3D Liquid Glass', '0 KB <video>', 'MIT'], accent: '#FFD23F',
-      }, { duration: beat.dur(3.0), ease: spring.gentle }),
-      stage.camera.flyTo({ x: 0, y: 0, z: 980, lookAt: prism }, { duration: beat.dur(2.8), ease: spring.gentle }),
-    )),
-  ]);
-
-  return { glow, refractBg, prism, portal, specs };
+    s.act(|a| {
+        a.run(beat.on(0.0, slab.reveal(LiquidGlassRevealOptions::default())));
+        a.run(beat.on(4.0, slab.flip_to(
+            LiquidGlassFlipTarget {
+                width: Some(980.0),
+                height: Some(400.0),
+                material: Some(LiquidGlassMaterial::Obsidian),
+                title: Some("bebou.app".into()),
+                turns: 0.5,
+                ..Default::default()
+            },
+            beat.dur(2.0).s().ease(Spring::gentle()),
+        )));
+    });
 }
 ```
 
----
+## Available Primitives Summary
 
-## Pattern 3: Interactive `0 KB` `<video>` Replacement Landing-Page Hero (`mountBebouStage`)
-
-Replace multi-megabyte hero `<video>` loops with a live 120 Hz WebGPU `<canvas>` driven by `stage.pointer`, `stage.scroll`, and `stage.onFrame`. Automatically pauses at 0% GPU when scrolled off-screen via `IntersectionObserver`.
-
-```ts
-import {
-  Group3D,
-  HtmlSurface,
-  Stage,
-  mountBebouStage,
-  spatialGlassLook,
-  spring,
-} from 'bebou-motion';
-
-export function interactiveHero(stage: Stage) {
-  stage.background.setInitial('#F5F5F7');
-  stage.look = spatialGlassLook({ bloomIntensity: 0.25, rimSpecular: 0.55 });
-
-  const rig = new Group3D({ id: 'hero-rig' });
-  const card = new HtmlSurface({
-    id: 'hero-card',
-    width: 720,
-    height: 420,
-    html: `<div class="hero"><span>0 KB VIDEO</span><h2>Interactive 3D at 120 Hz.</h2><p>Move your pointer or scroll.</p></div>`,
-    css: `.hero{width:100%;height:100%;background:#18181B;color:#FFF;border-radius:24px;padding:44px;display:flex;flex-direction:column;justify-content:center;gap:12px;font-family:-apple-system,Inter,sans-serif}span{font:700 12px ui-monospace,monospace;color:#FFD23F;letter-spacing:.08em}h2{margin:0;font-size:46px;letter-spacing:-.03em}p{margin:0;font-size:18px;color:#A1A1AA}`,
-  });
-
-  rig.add(card);
-  stage.add(rig);
-
-  // Live pointer tilt + scroll depth parallax (zero React re-renders)
-  stage.onFrame(() => {
-    const px = (stage.pointer.x.value - 0.5) * 2;
-    const py = (stage.pointer.y.value - 0.5) * 2;
-    const scroll01 = stage.scroll.value;
-
-    rig.rotY.springTo(px * 14, spring.snappy);
-    rig.rotX.springTo(-py * 10, spring.snappy);
-    rig.z.springTo(scroll01 * 140 - 40, spring.gentle);
-  });
-
-  return { rig, card };
-}
-
-// Mount into any DOM container (or <BebouStage scene={interactiveHero} /> in React)
-export async function mountHero(container: HTMLElement) {
-  return mountBebouStage(container, interactiveHero, {
-    width: 1280,
-    height: 720,
-    fps: 120,
-    autoplay: true,
-    loop: true,
-    interactive: true,
-    pauseWhenHidden: true,
-  });
-}
-```
+- **Nodes (`nodes`)**: `UiCard` (static or dynamic `UiNode` via `taffy`), `Window3D`, `CodeStream` (Rust/TS/JS/WGSL/TOML/Diff), `Terminal3D`, `Cursor3D`, `VideoPlate` (native `ffmpeg` decoder), `AudioOrb3D` (real FFT bands), `AmbientVfx` (`Fire`/`Smoke`/`Embers`/`Spores`/`Aura`/`Snow`/`Rain`), `Node3D::custom(w, h, |canvas, t| ...)`.
+- **Blocks (`blocks`)**: `LiquidGlass3D` (14 materials, 3 optics modes), `DitherWaveCard`, `LightRibbon3D` (`Silk`/`Flare`/`Aurora`), `BokehField3D` (`Tidal`/`Orbital`/`Afterglow`), `TelemetryConsole3D` + `create_telemetry_cluster`, `MacroCursor`, `KineticWord` + `kinetic_sequence`, `LetterPortal`, `EdgeGlowFrame`, `ProductCard3D` (`Silicon`/`Bento`/`Glass`), `SpecScrollWall`, `CommandPalette3D`, `MetricCounter`, `PaperBackdrop`/`PaperStickman`/`PaperCard`/`PaperCaption`.
+- **Looks (`looks`)**: `SpatialGlassLook`, `MacroScreenLook` (+ `pulse_glitch`), `DitherLook`, `AsciiLook`, `HalftoneLook`, `PixelLook` (+ Sony PVM CRT).
+- **Fonts**: System fonts (SF Pro, SF Mono, Menlo, etc.) plus native `.ttf`, `.otf`, `.ttc`, `.woff`, and `.woff2` (`wuff`) via `register_font_file` / `register_font_dir`.
+- **Reference examples**: See `~/Code/bebou-app/motion/examples/` (`showcase_cinematic_bokeh.rs`, `semver_is_dead_macro.rs`, `showcase_dont_blink.rs`, `showcase_glass_materials.rs`, `showcase_dither_waves.rs`, `showcase_gothic_castle.rs`, `showcase_audio_orb.rs`, `showcase_paper_cutout.rs`, `three_act_demo.rs`).

@@ -1,0 +1,284 @@
+struct MacroScreenUniforms {
+  // m0: (mix, glitch, ambientTear, glitchRgbSplit)
+  m0: vec4<f32>,
+  // m1: (bloomIntensity, bloomThreshold, bloomRadius, anamorphicStreak)
+  m1: vec4<f32>,
+  // m2: (chromaticAberration, vignette, grain, toneMapMode)
+  m2: vec4<f32>,
+  // m3: (tintR_lin, tintG_lin, tintB_lin, timeSec)
+  m3: vec4<f32>,
+  // m4: (outWidth, outHeight, frameIndex, 0)
+  m4: vec4<f32>,
+};
+
+@group(0) @binding(0) var samp: sampler;
+@group(0) @binding(1) var hdrTex: texture_2d<f32>;
+@group(0) @binding(2) var<uniform> u: MacroScreenUniforms;
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_post(@builtin(vertex_index) vid: u32) -> VsOut {
+  var pts = array<vec2<f32>, 3>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>( 3.0, -1.0),
+    vec2<f32>(-1.0,  3.0)
+  );
+  let p = pts[vid];
+  var out: VsOut;
+  out.pos = vec4<f32>(p, 0.0, 1.0);
+  out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+  return out;
+}
+
+fn linToSrgb(c: vec3<f32>) -> vec3<f32> {
+  let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+  return select(
+    x * 12.92,
+    1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055),
+    x > vec3<f32>(0.0031308)
+  );
+}
+
+fn hash11(p: f32) -> f32 {
+  var x = fract(p * 0.1031);
+  x = x * (x + 33.33);
+  x = x * (x + x);
+  return fract(x);
+}
+
+fn hash12(p: vec2<f32>) -> f32 {
+  var p3 = fract(vec3<f32>(p.x, p.y, p.x) * 0.1031);
+  p3 = p3 + vec3<f32>(dot(p3, p3.yzx + vec3<f32>(33.33)));
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+fn ignNoise(px: vec2<f32>, frame: f32) -> f32 {
+  let p = px + vec2<f32>(frame * 5.588238, frame * 2.138923);
+  return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+}
+
+fn softKneeBright(c: vec3<f32>, threshold: f32) -> vec3<f32> {
+  let col = max(c, vec3<f32>(0.0));
+  let lum = max(col.r, max(col.g, col.b));
+  let knee = max(0.16, threshold * 0.35);
+  let soft = clamp(lum - threshold + knee, 0.0, 2.0 * knee);
+  let contrib = max(lum - threshold, (soft * soft) / max(4.0 * knee, 1e-4));
+  let scale = contrib / max(lum, 1e-4);
+  return col * scale;
+}
+
+fn sampleClamped(uv: vec2<f32>) -> vec3<f32> {
+  let suv = clamp(uv, vec2<f32>(0.0005), vec2<f32>(0.9995));
+  return max(textureSampleLevel(hdrTex, samp, suv, 0.0).rgb, vec3<f32>(0.0));
+}
+
+fn sampleDualKawaseBloom(uv: vec2<f32>, texel: vec2<f32>, threshold: f32, radius: f32) -> vec3<f32> {
+  // Smooth contiguous 3-ring Gaussian optical halation (zero discrete ghost copies on thin text)
+  let r1 = texel * (1.5 * radius);
+  let r2 = texel * (3.4 * radius);
+  let r3 = texel * (6.2 * radius);
+
+  var acc = softKneeBright(sampleClamped(uv), threshold) * 4.5;
+  var wSum = 4.5;
+
+  // Inner 8-tap ring (cardinal + diagonal)
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>(-r1.x, 0.0)), threshold) * 2.4;
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>( r1.x, 0.0)), threshold) * 2.4;
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>(0.0, -r1.y)), threshold) * 2.4;
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>(0.0,  r1.y)), threshold) * 2.4;
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>(-r1.x, -r1.y)), threshold) * 1.8;
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>( r1.x, -r1.y)), threshold) * 1.8;
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>(-r1.x,  r1.y)), threshold) * 1.8;
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>( r1.x,  r1.y)), threshold) * 1.8;
+  wSum = wSum + 16.8;
+
+  // Mid 8-tap Gaussian ring
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>(-r2.x, 0.0)), threshold) * 1.1;
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>( r2.x, 0.0)), threshold) * 1.1;
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>(0.0, -r2.y)), threshold) * 1.1;
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>(0.0,  r2.y)), threshold) * 1.1;
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>(-r2.x * 0.72, -r2.y * 0.72)), threshold) * 0.9;
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>( r2.x * 0.72, -r2.y * 0.72)), threshold) * 0.9;
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>(-r2.x * 0.72,  r2.y * 0.72)), threshold) * 0.9;
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>( r2.x * 0.72,  r2.y * 0.72)), threshold) * 0.9;
+  wSum = wSum + 8.0;
+
+  // Soft outer optical veil
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>(-r3.x, 0.0)), threshold) * 0.45;
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>( r3.x, 0.0)), threshold) * 0.45;
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>(0.0, -r3.y)), threshold) * 0.45;
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>(0.0,  r3.y)), threshold) * 0.45;
+  wSum = wSum + 1.8;
+
+  return acc / wSum;
+}
+
+fn sampleAnamorphicStreak(uv: vec2<f32>, texel: vec2<f32>, threshold: f32, radius: f32) -> vec3<f32> {
+  // Dense horizontal Gaussian streak (tight 2.4px step prevents discrete ghosting on text)
+  var acc = vec3<f32>(0.0);
+  var wSum = 0.0;
+  let stepX = texel.x * (2.4 * radius);
+  for (var i: i32 = -7; i <= 7; i = i + 1) {
+    let fi = f32(i);
+    let w = exp(-(fi * fi) * 0.09);
+    acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>(fi * stepX, 0.0)), threshold) * w;
+    wSum = wSum + w;
+  }
+  return acc / max(wSum, 1e-4);
+}
+
+fn toneMapHighlight(colIn: vec3<f32>, mode: f32) -> vec3<f32> {
+  let col = max(colIn, vec3<f32>(0.0));
+  let maxC = max(col.r, max(col.g, col.b));
+  if (mode < 0.5 || maxC <= 1.0) {
+    return clamp(col, vec3<f32>(0.0), vec3<f32>(1.0));
+  }
+  let excess = maxC - 1.0;
+  let normCol = col / maxC;
+  if (mode < 1.5) {
+    let agx = mat3x3<f32>(
+      vec3<f32>(0.84247906, 0.04232824, 0.04237565),
+      vec3<f32>(0.07843360, 0.87846864, 0.07843360),
+      vec3<f32>(0.07922375, 0.07916613, 0.87914297)
+    );
+    let rot = agx * col;
+    let rMax = max(rot.r, max(rot.g, rot.b));
+    let hue = mix(normCol, rot / max(rMax, 1e-5), 1.0 - exp(-excess * 0.72));
+    return clamp(mix(hue, vec3<f32>(1.0), 1.0 - exp(-excess * 0.44)), vec3<f32>(0.0), vec3<f32>(1.0));
+  }
+  let aces = mat3x3<f32>(
+    vec3<f32>(0.790, 0.070, 0.045),
+    vec3<f32>(0.155, 0.845, 0.115),
+    vec3<f32>(0.055, 0.085, 0.840)
+  );
+  let rot = aces * col;
+  let rMax = max(rot.r, max(rot.g, rot.b));
+  let hue = mix(normCol, rot / max(rMax, 1e-5), 1.0 - exp(-excess * 0.88));
+  return clamp(mix(hue, vec3<f32>(1.0), 1.0 - 1.0 / (1.0 + excess * 0.62)), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+@fragment
+fn fs_macro_screen(inp: VsOut) -> @location(0) vec4<f32> {
+  let mixAmt = clamp(u.m0.x, 0.0, 1.0);
+  let glitch = clamp(u.m0.y, 0.0, 1.0) * mixAmt;
+  let ambientTear = clamp(u.m0.z, 0.0, 1.0) * mixAmt;
+  let rgbSplit = clamp(u.m0.w, 0.0, 1.5);
+
+  let bloomIntensity = u.m1.x;
+  let bloomThreshold = u.m1.y;
+  let bloomRadius = max(0.2, u.m1.z);
+  let anamorphic = u.m1.w;
+
+  let chromaAmt = u.m2.x;
+  let vignetteAmt = u.m2.y;
+  let grainAmt = u.m2.z;
+  let toneMapMode = u.m2.w;
+
+  let tintCol = u.m3.rgb;
+  let timeSec = u.m3.w;
+  let frame = u.m4.z;
+
+  let dims = vec2<f32>(textureDimensions(hdrTex, 0));
+  let texel = vec2<f32>(1.0) / max(dims, vec2<f32>(1.0));
+
+  // Quantized step clocks so analog scanline tears crackle organically instead of swimming
+  let tickFast = floor(timeSec * 28.0);
+  let tickSlow = floor(timeSec * 10.0);
+
+  // Multi-scale horizontal row bands (fine 3px scanlines, medium 18px ribbons, wide 72px shear bands)
+  let rowFine = floor(inp.uv.y * 320.0);
+  let rowMed = floor(inp.uv.y * 62.0);
+  let rowWide = floor(inp.uv.y * 15.0);
+
+  let hFine = hash12(vec2<f32>(rowFine, tickFast)) * 2.0 - 1.0;
+  let hMed = hash12(vec2<f32>(rowMed, tickFast + 17.3)) * 2.0 - 1.0;
+  let hWide = hash12(vec2<f32>(rowWide, tickSlow + 91.7)) * 2.0 - 1.0;
+
+  // Sparse living micro-tear bands on steady frames (only ~7% of ribbons jitter subtly)
+  let tearGate = step(0.925, hash12(vec2<f32>(rowMed, tickSlow + 3.1)));
+  let fineGate = step(0.86, hash12(vec2<f32>(rowFine, tickFast + 5.7)));
+  let ambientShiftX =
+    ambientTear * (tearGate * hMed * 0.016 + fineGate * hFine * 0.0055);
+
+  // Heavy horizontal slit-scan shear during glitch transition bursts
+  let g2 = glitch * glitch;
+  let glitchShiftX =
+    glitch * (hFine * 0.045 + hMed * 0.11 + hWide * 0.16) * (0.45 + 0.55 * abs(hMed)) +
+    g2 * hFine * 0.14;
+  let totalShiftX = ambientShiftX + glitchShiftX;
+
+  let warpedUv = vec2<f32>(inp.uv.x + totalShiftX, inp.uv.y);
+
+  // Radial macro lens chromatic dispersion + horizontal tear RGB split
+  let centered = inp.uv - vec2<f32>(0.5);
+  let rad2 = dot(centered, centered);
+  let lensShift = centered * rad2 * chromaAmt * mixAmt * 0.016;
+  let tearSplit = vec2<f32>(
+    (abs(ambientShiftX) * 1.15 + glitch * (0.012 + 0.032 * abs(hMed))) * rgbSplit,
+    0.0
+  );
+
+  var hdrCol = vec3<f32>(0.0);
+  if (glitch > 0.025) {
+    // 9-tap directional horizontal slit-scan smear turning bright UI glyphs into luminous streaks
+    let smearSpan = (0.028 + 0.135 * glitch) * (0.55 + 0.75 * abs(hFine));
+    var acc = vec3<f32>(0.0);
+    var wSum = 0.0;
+    for (var i: i32 = -4; i <= 4; i = i + 1) {
+      let fi = f32(i) * 0.25;
+      let w = exp(-abs(fi) * 1.35);
+      let sBase = warpedUv + vec2<f32>(fi * smearSpan, 0.0);
+      let r = sampleClamped(sBase + lensShift + tearSplit).r;
+      let g = sampleClamped(sBase).g;
+      let b = sampleClamped(sBase - lensShift - tearSplit * 1.15).b;
+      acc = acc + vec3<f32>(r, g, b) * w;
+      wSum = wSum + w;
+    }
+    hdrCol = acc / max(wSum, 1e-4);
+    // Subtle luminous scanline modulation inside active glitch streaks
+    let scanPulse = 0.88 + 0.24 * sin(inp.pos.y * 1.4 + tickFast * 2.1);
+    hdrCol = hdrCol * mix(1.0, scanPulse, glitch * 0.65);
+  } else {
+    let r = sampleClamped(warpedUv + lensShift + tearSplit).r;
+    let g = sampleClamped(warpedUv).g;
+    let b = sampleClamped(warpedUv - lensShift - tearSplit).b;
+    hdrCol = vec3<f32>(r, g, b);
+  }
+
+  // Dual-Kawase optical halation & bloom
+  if (bloomIntensity * mixAmt > 0.001) {
+    let bloom = sampleDualKawaseBloom(warpedUv, texel, bloomThreshold, bloomRadius);
+    let bloomTint = mix(vec3<f32>(1.0), tintCol, 0.42);
+    hdrCol = hdrCol + bloom * bloomTint * bloomIntensity * mixAmt;
+  }
+
+  // Horizontal cool anamorphic streak (amplified subtly during glitch bursts)
+  let effStreak = (anamorphic + glitch * 0.55) * mixAmt;
+  if (effStreak > 0.001) {
+    let streak = sampleAnamorphicStreak(warpedUv, texel, bloomThreshold * 0.88, bloomRadius);
+    hdrCol = hdrCol + streak * tintCol * effStreak * 0.62;
+  }
+
+  // Deep dark-room optical spotlight vignette
+  if (vignetteAmt * mixAmt > 0.001) {
+    let vVec = centered * vec2<f32>(1.18, 1.32);
+    let vDist = length(vVec);
+    let vig = 1.0 - smoothstep(0.28, 0.92, vDist) * clamp(vignetteAmt, 0.0, 1.35) * mixAmt;
+    hdrCol = hdrCol * max(vig, 0.02);
+  }
+
+  let mapped = toneMapHighlight(hdrCol, toneMapMode);
+  var srgb = linToSrgb(mapped);
+
+  // Subtle 35mm cinema film grain + anti-banding IGN dither
+  let n = ignNoise(inp.pos.xy, frame) - 0.5;
+  let grainSig = n * grainAmt * mixAmt;
+  let ditherSig = n / 255.0;
+  srgb = clamp(srgb + vec3<f32>(grainSig + ditherSig), vec3<f32>(0.0), vec3<f32>(1.0));
+
+  return vec4<f32>(srgb, 1.0);
+}

@@ -1,0 +1,73 @@
+[package]
+name = "bebou-motion"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bytemuck.workspace = true
+clap.workspace = true
+cosmic-text.workspace = true
+crossbeam-channel.workspace = true
+hound.workspace = true
+image.workspace = true
+once_cell.workspace = true
+parking_lot.workspace = true
+pollster.workspace = true
+rayon.workspace = true
+resvg.workspace = true
+rustc-hash.workspace = true
+rustfft.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+taffy.workspace = true
+thiserror.workspace = true
+tiny-skia.workspace = true
+wgpu.workspace = true
+wuff.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+metal = "0.31"
+wgpu-hal = "24.0"
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc = "1.2"
+
+[[example]]
+name = "showcase_cinematic_bokeh"
+path = "../../examples/showcase_cinematic_bokeh.rs"
+
+[[example]]
+name = "semver_is_dead_macro"
+path = "../../examples/semver_is_dead_macro.rs"
+
+[[example]]
+name = "showcase_dont_blink"
+path = "../../examples/showcase_dont_blink.rs"
+
+[[example]]
+name = "showcase_glass_materials"
+path = "../../examples/showcase_glass_materials.rs"
+
+[[example]]
+name = "showcase_dither_waves"
+path = "../../examples/showcase_dither_waves.rs"
+
+[[example]]
+name = "showcase_gothic_castle"
+path = "../../examples/showcase_gothic_castle.rs"
+
+[[example]]
+name = "showcase_audio_orb"
+path = "../../examples/showcase_audio_orb.rs"
+
+[[example]]
+name = "showcase_paper_cutout"
+path = "../../examples/showcase_paper_cutout.rs"
+
+[[example]]
+name = "three_act_demo"
+path = "../../examples/three_act_demo.rs"

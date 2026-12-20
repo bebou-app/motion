@@ -1,10 +1,9 @@
-node_modules/
-.DS_Store
+/target
+**/*.rs.bk
 *.mp4
-*.webm
-*.wav
+*.mov
+*.mkv
 *.png
-!assets/**
-!web/public/**
-tmp/
-audio-wasm/target/
+*.wav
+*.mp3
+.DS_Store
