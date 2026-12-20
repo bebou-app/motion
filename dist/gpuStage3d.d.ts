@@ -80,6 +80,26 @@ export declare class GpuStage3D {
     private tonePipeline;
     private toneUniformBuf;
     private toneBindGroup;
+    private cocPipeline;
+    private bokehDilateHPipeline;
+    private bokehDilateVPipeline;
+    private bokehGatherPipeline;
+    private bokehPostPipeline;
+    private bokehUniformBuf;
+    private cocTex;
+    private cocView;
+    private cocDilateHTex;
+    private cocDilateHView;
+    private cocDilateVTex;
+    private cocDilateVView;
+    private bokehOutTex;
+    private bokehOutView;
+    private bokehDilateHBindGroup;
+    private bokehDilateVBindGroup;
+    private bokehGatherBindGroup;
+    private bokehPostBindGroup;
+    private bokehW;
+    private bokehH;
     private lookPipelines;
     private lookUniformBufs;
     private lookBindGroups;
@@ -96,6 +116,7 @@ export declare class GpuStage3D {
     private initWebGPU;
     private ensureHdrTarget;
     private ensureRefractTarget;
+    private ensureBokehTargets;
     resize(width: number, height: number, dpr?: number): void;
     /** Prepares async node assets (e.g. `HtmlSurface`, `VideoPlate`) before deterministic export frames. */
     prepareFrame(stage: Stage, t: number): Promise<void>;

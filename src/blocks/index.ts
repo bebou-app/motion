@@ -9,3 +9,4 @@ export * from './liquidGlass3d.js';
 export * from './ditherWaveCard.js';
 export * from './lightRibbon3d.js';
 export * from './paperCutout.js';
+export * from './macroCursor.js';

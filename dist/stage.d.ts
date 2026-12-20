@@ -1,6 +1,6 @@
 import { type BeatGrid, type BeatGridOptions } from './beats.js';
 import { Camera3D } from './camera3d.js';
-import type { BaseStageLook, NodeGlassOptions } from './looks/types.js';
+import type { BaseStageLook, NodeGlassOptions, NodeOledOptions } from './looks/types.js';
 import { Prop, type ActHelpers, type Action, type SpringSpec, type TweenOptions, type Vec3 } from './reactive.js';
 import { Soundtrack, type SoundtrackHandle, type SoundtrackOptions, type SoundtrackSource } from './soundtrack.js';
 import type { RenderAssetSource, SpringConfig } from './types.js';
@@ -62,6 +62,8 @@ export interface Node3DOptions {
     stylize?: boolean;
     /** Optional physical glass material config for spatialGlassLook */
     glass?: NodeGlassOptions;
+    /** Optional perspective-locked 3D OLED RGB subpixel phosphor matrix (attenuates with DoF bokeh) */
+    oled?: NodeOledOptions;
     width?: number;
     height?: number;
     /** Explicit painter-order bias (default 0; higher renders on top, e.g. Cursor3D = 100) */
@@ -97,6 +99,7 @@ export declare class Node3D {
     readonly scale: ScalePropProxy;
     stylize: boolean;
     glass?: NodeGlassOptions;
+    oled?: NodeOledOptions;
     renderOrder: number;
     castShadow: boolean;
     dpr: number;
@@ -149,8 +152,8 @@ export interface StagePointer {
  * and live 120 Hz imperative mutation (`stepLive(dt)`).
  */
 export declare class Stage {
-    readonly width: number;
-    readonly height: number;
+    width: number;
+    height: number;
     readonly fps: number;
     readonly background: Prop<string>;
     look?: BaseStageLook | string | Record<string, unknown>;
@@ -168,6 +171,8 @@ export declare class Stage {
     constructor(opts?: StageOptions);
     get duration(): number;
     get currentTime(): number;
+    /** Resizes the stage logical dimensions (e.g. `stage.setSize(1080, 1920)` for 9:16 vertical). */
+    setSize(width: number, height: number): this;
     add(...nodes: Node3D[]): this;
     remove(...nodes: Node3D[]): this;
     soundtrack(source: SoundtrackSource, options?: SoundtrackOptions): SoundtrackHandle;

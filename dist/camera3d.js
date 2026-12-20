@@ -1,3 +1,4 @@
+import { DEFAULT_CAMERA_BOKEH, resolveCameraBokeh, } from './bokeh.js';
 import { applyEasing, clamp, lerp, solveSpring, SPRING_PRESETS } from './math.js';
 import { createDeferredAction, Prop, resolveEaseDuration, } from './reactive.js';
 import { createVec3Proxy, mat4Multiply, mat4TransformPoint, Node3D, unpackVec3, } from './stage.js';
@@ -113,6 +114,8 @@ export class Camera3D {
     up = [0, 1, 0];
     near = 10;
     far = 12000;
+    /** Physical cinema-lens bokeh optics config (active whenever `aperture > 0`). */
+    bokeh = { ...DEFAULT_CAMERA_BOKEH };
     focusTarget = null;
     shakeSpec = null;
     constructor() {
@@ -268,6 +271,11 @@ export class Camera3D {
                 ],
             };
         });
+    }
+    /** Configures physical cinema-lens bokeh optics (polygonal iris blades, anamorphic oval squeeze, cat's-eye, rim, HDR highlight gain, LoCA). */
+    setBokeh(opts) {
+        this.bokeh = resolveCameraBokeh({ ...this.bokeh, ...opts });
+        return this;
     }
     /** Automatically tracks `focusDistance` to a static point or moving `Node3D` (pass `null` to disable). */
     focusOn(nodeOrPoint) {

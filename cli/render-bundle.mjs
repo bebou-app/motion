@@ -1641,6 +1641,546 @@ __export(camera3d_exports, {
   mat4LookAt: () => mat4LookAt,
   mat4PerspectiveWebGPU: () => mat4PerspectiveWebGPU
 });
+
+// dist/bokeh.js
+var DEFAULT_CAMERA_BOKEH = {
+  blades: 7,
+  bladeCurvature: 0.32,
+  rotation: 15,
+  anamorphic: 1,
+  catsEye: 0.42,
+  rim: 0.38,
+  highlightGain: 1.6,
+  highlightThreshold: 0.52,
+  chromatic: 0.28,
+  maxRadius: 52,
+  scale: 1
+};
+function resolveCameraBokeh(opts) {
+  if (!opts)
+    return { ...DEFAULT_CAMERA_BOKEH };
+  const rawBlades = opts.blades ?? DEFAULT_CAMERA_BOKEH.blades;
+  const blades = rawBlades <= 0 ? 0 : clamp(Math.round(rawBlades), 5, 12);
+  return {
+    blades,
+    bladeCurvature: clamp(opts.bladeCurvature ?? DEFAULT_CAMERA_BOKEH.bladeCurvature, 0, 1),
+    rotation: Number.isFinite(opts.rotation) ? opts.rotation : DEFAULT_CAMERA_BOKEH.rotation,
+    anamorphic: clamp(opts.anamorphic ?? DEFAULT_CAMERA_BOKEH.anamorphic, 0.5, 2.5),
+    catsEye: clamp(opts.catsEye ?? DEFAULT_CAMERA_BOKEH.catsEye, 0, 1),
+    rim: clamp(opts.rim ?? DEFAULT_CAMERA_BOKEH.rim, 0, 1.5),
+    highlightGain: clamp(opts.highlightGain ?? DEFAULT_CAMERA_BOKEH.highlightGain, 0, 5),
+    highlightThreshold: clamp(opts.highlightThreshold ?? DEFAULT_CAMERA_BOKEH.highlightThreshold, 0.05, 4),
+    chromatic: clamp(opts.chromatic ?? DEFAULT_CAMERA_BOKEH.chromatic, 0, 1.5),
+    maxRadius: clamp(opts.maxRadius ?? DEFAULT_CAMERA_BOKEH.maxRadius, 4, 96),
+    scale: clamp(opts.scale ?? DEFAULT_CAMERA_BOKEH.scale, 0.1, 4)
+  };
+}
+function computeThinLensSignedCoC(viewDepth, focusDistance, aperture, scale = 1, maxRadius = 52, near = 10) {
+  if (aperture <= 1e-5)
+    return 0;
+  const z = Math.max(near, viewDepth);
+  const zf = Math.max(near, focusDistance);
+  const raw = (z - zf) / z * aperture * 64 * scale;
+  return clamp(raw, -maxRadius, maxRadius);
+}
+function packBokehUniforms(bokeh, outWidth, outHeight, frameIndex = 0, dirX = 1, dirY = 0) {
+  const buf = new Float32Array(16);
+  const resScale = Math.max(1, outHeight) / 1080;
+  buf[0] = Math.max(1, outWidth);
+  buf[1] = Math.max(1, outHeight);
+  buf[2] = clamp(bokeh.maxRadius * resScale, 4, 160);
+  buf[3] = bokeh.blades;
+  buf[4] = bokeh.bladeCurvature;
+  buf[5] = bokeh.rotation * Math.PI / 180;
+  buf[6] = bokeh.anamorphic;
+  buf[7] = bokeh.catsEye;
+  buf[8] = bokeh.rim;
+  buf[9] = bokeh.highlightGain;
+  buf[10] = bokeh.highlightThreshold;
+  buf[11] = bokeh.chromatic;
+  buf[12] = Number.isFinite(frameIndex) ? frameIndex : 0;
+  buf[13] = dirX;
+  buf[14] = dirY;
+  buf[15] = bokeh.scale;
+  return buf;
+}
+var STAGE3D_COC_WGSL = (
+  /* wgsl */
+  `
+struct QuadUniforms {
+  currMVP: mat4x4<f32>,
+  prevMVP: mat4x4<f32>,
+  modelView: mat4x4<f32>,
+  // q0: (halfW, halfH, opacity, emissiveGain)
+  q0: vec4<f32>,
+  // q1: (focusDistance, aperture, frameIndex, maxMip)
+  q1: vec4<f32>,
+  // q2: (outW, outH, texW, texH)
+  q2: vec4<f32>,
+  // q3: (nearPlane, velocityScale, oledIntensity, oledPitch)
+  q3: vec4<f32>,
+};
+
+struct BokehUniforms {
+  // b0: (outWidth, outHeight, maxRadiusPx, blades)
+  b0: vec4<f32>,
+  // b1: (bladeCurvature, rotationRad, anamorphic, catsEye)
+  b1: vec4<f32>,
+  // b2: (rim, highlightGain, highlightThreshold, chromatic)
+  b2: vec4<f32>,
+  // b3: (frameIndex, dirX, dirY, bokehScale)
+  b3: vec4<f32>,
+};
+
+@group(0) @binding(0) var samp: sampler;
+@group(0) @binding(1) var quadTex: texture_2d<f32>;
+@group(0) @binding(2) var<uniform> u: QuadUniforms;
+@group(0) @binding(3) var<uniform> b: BokehUniforms;
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+  @location(1) viewDepth: f32,
+};
+
+@vertex
+fn vs_coc(@builtin(vertex_index) vid: u32) -> VsOut {
+  var corners = array<vec2<f32>, 6>(
+    vec2<f32>(-1.0,  1.0), vec2<f32>( 1.0,  1.0), vec2<f32>( 1.0, -1.0),
+    vec2<f32>(-1.0,  1.0), vec2<f32>( 1.0, -1.0), vec2<f32>(-1.0, -1.0)
+  );
+  let c = corners[vid];
+  let localPos = vec4<f32>(c.x * u.q0.x, c.y * u.q0.y, 0.0, 1.0);
+  let viewPos = u.modelView * localPos;
+  var out: VsOut;
+  out.pos = u.currMVP * localPos;
+  out.uv = vec2<f32>(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);
+  out.viewDepth = -viewPos.z;
+  return out;
+}
+
+@fragment
+fn fs_coc(inp: VsOut) -> @location(0) vec4<f32> {
+  let op = u.q0.z;
+  let texA = textureSampleLevel(quadTex, samp, inp.uv, 0.0).a * op;
+  // Crisp coverage cutoff without fractional depth blending (prevents mixing z with void clear depth 16000)
+  if (texA <= 0.15) { discard; }
+
+  let nearP = max(u.q3.x, 1.0);
+  let z = max(inp.viewDepth, nearP);
+  let zf = max(u.q1.x, nearP);
+  let aperture = u.q1.y;
+  let resScale = max(b.b0.y, 1.0) / 1080.0;
+  let maxR = max(b.b0.z, 4.0);
+  let cocScale = max(b.b3.w, 0.1);
+
+  let signedCoC = clamp(((z - zf) / z) * aperture * 64.0 * cocScale * resScale, -maxR, maxR);
+  return vec4<f32>(signedCoC, z, 1.0, 1.0);
+}
+`
+);
+var BOKEH_DILATE_WGSL = (
+  /* wgsl */
+  `
+struct BokehUniforms {
+  b0: vec4<f32>,
+  b1: vec4<f32>,
+  b2: vec4<f32>,
+  b3: vec4<f32>,
+};
+
+@group(0) @binding(0) var samp: sampler;
+@group(0) @binding(1) var srcTex: texture_2d<f32>;
+@group(0) @binding(2) var<uniform> u: BokehUniforms;
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_post(@builtin(vertex_index) vid: u32) -> VsOut {
+  var pts = array<vec2<f32>, 3>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>( 3.0, -1.0),
+    vec2<f32>(-1.0,  3.0)
+  );
+  let p = pts[vid];
+  var out: VsOut;
+  out.pos = vec4<f32>(p, 0.0, 1.0);
+  out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+  return out;
+}
+
+@fragment
+fn fs_dilate_h(inp: VsOut) -> @location(0) vec4<f32> {
+  let dims = max(u.b0.xy, vec2<f32>(1.0));
+  let maxR = u.b0.z;
+  let texel = vec2<f32>(1.0) / dims;
+  let stepPx = max(1.0, maxR / 10.0);
+
+  var maxNear = 0.0;
+  var maxAbs = 0.0;
+  var minNearDepth = 16000.0;
+
+  for (var i: i32 = -10; i <= 10; i = i + 1) {
+    let fi = f32(i);
+    let distPx = abs(fi) * stepPx;
+    let suv = clamp(inp.uv + vec2<f32>(fi * stepPx * texel.x, 0.0), vec2<f32>(0.0005), vec2<f32>(0.9995));
+    let c = textureSampleLevel(srcTex, samp, suv, 0.0);
+    let sCoc = c.r;
+    let depth = c.g;
+    let cov = c.b;
+    if (cov > 0.01) {
+      let nearR = max(-sCoc, 0.0);
+      if (nearR >= distPx - stepPx * 0.5) {
+        if (nearR > maxNear) {
+          maxNear = nearR;
+          minNearDepth = min(minNearDepth, depth);
+        }
+      }
+      let absR = abs(sCoc);
+      if (absR >= distPx - stepPx * 0.5) {
+        maxAbs = max(maxAbs, absR);
+      }
+    }
+  }
+  return vec4<f32>(maxNear, maxAbs, minNearDepth, 1.0);
+}
+
+@fragment
+fn fs_dilate_v(inp: VsOut) -> @location(0) vec4<f32> {
+  let dims = max(u.b0.xy, vec2<f32>(1.0));
+  let maxR = u.b0.z * max(1.0, u.b1.z);
+  let texel = vec2<f32>(1.0) / dims;
+  let stepPx = max(1.0, maxR / 10.0);
+
+  var maxNear = 0.0;
+  var maxAbs = 0.0;
+  var minNearDepth = 16000.0;
+
+  for (var i: i32 = -10; i <= 10; i = i + 1) {
+    let fi = f32(i);
+    let distPx = abs(fi) * stepPx;
+    let suv = clamp(inp.uv + vec2<f32>(0.0, fi * stepPx * texel.y), vec2<f32>(0.0005), vec2<f32>(0.9995));
+    let d = textureSampleLevel(srcTex, samp, suv, 0.0);
+    if (d.r >= distPx - stepPx * 0.5 && d.r > maxNear) {
+      maxNear = d.r;
+      minNearDepth = min(minNearDepth, d.b);
+    }
+    if (d.g >= distPx - stepPx * 0.5) {
+      maxAbs = max(maxAbs, d.g);
+    }
+  }
+  return vec4<f32>(maxNear, maxAbs, minNearDepth, 1.0);
+}
+`
+);
+var PHYSICAL_BOKEH_WGSL = (
+  /* wgsl */
+  `
+struct BokehUniforms {
+  // b0: (outWidth, outHeight, maxRadiusPx, blades)
+  b0: vec4<f32>,
+  // b1: (bladeCurvature, rotationRad, anamorphic, catsEye)
+  b1: vec4<f32>,
+  // b2: (rim, highlightGain, highlightThreshold, chromatic)
+  b2: vec4<f32>,
+  // b3: (frameIndex, 0, 0, 0)
+  b3: vec4<f32>,
+};
+
+@group(0) @binding(0) var samp: sampler;
+@group(0) @binding(1) var hdrTex: texture_2d<f32>;
+@group(0) @binding(2) var cocTex: texture_2d<f32>;
+@group(0) @binding(3) var dilateTex: texture_2d<f32>;
+@group(0) @binding(4) var<uniform> u: BokehUniforms;
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_post(@builtin(vertex_index) vid: u32) -> VsOut {
+  var pts = array<vec2<f32>, 3>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>( 3.0, -1.0),
+    vec2<f32>(-1.0,  3.0)
+  );
+  let p = pts[vid];
+  var out: VsOut;
+  out.pos = vec4<f32>(p, 0.0, 1.0);
+  out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+  return out;
+}
+
+fn ignBokeh(px: vec2<f32>, frame: f32) -> f32 {
+  let p = px + vec2<f32>(frame * 5.588238, frame * 2.138923);
+  return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+}
+
+// Evaluates polygonal iris radial scale at angle theta (1.0 on circle, polygonal contour for N>=5 blades)
+fn irisRadiusScale(theta: f32, blades: f32, curvature: f32, rot: f32) -> f32 {
+  if (blades < 4.5 || curvature >= 0.995) {
+    return 1.0;
+  }
+  let sector = 6.2831853 / blades;
+  let a = ((theta + rot) % sector + sector) % sector - sector * 0.5;
+  let polyR = cos(sector * 0.5) / max(cos(a), 0.2);
+  return mix(polyR, 1.0, clamp(curvature, 0.0, 1.0));
+}
+
+// Corner optical vignetting ("cat's-eye" lemon bokeh clipping at frame periphery)
+fn catsEyeWeight(diskPos: vec2<f32>, screenCentered: vec2<f32>, strength: f32) -> f32 {
+  if (strength <= 0.001) {
+    return 1.0;
+  }
+  let radialShift = screenCentered * (1.28 * strength);
+  let distPupil = length(diskPos + radialShift);
+  return 1.0 - smoothstep(0.92, 1.08, distPupil);
+}
+
+@fragment
+fn fs_bokeh(inp: VsOut) -> @location(0) vec4<f32> {
+  let dims = max(u.b0.xy, vec2<f32>(1.0));
+  let texel = vec2<f32>(1.0) / dims;
+  let maxR = u.b0.z;
+  let blades = u.b0.w;
+
+  let curvature = u.b1.x;
+  let rot = u.b1.y;
+  let anamorphic = u.b1.z;
+  let catsEye = u.b1.w;
+
+  let rimAmt = u.b2.x;
+  let hiGain = u.b2.y;
+  let hiThr = u.b2.z;
+  let chromaAmt = u.b2.w;
+  let frame = u.b3.x;
+
+  let centerHdr = max(textureSampleLevel(hdrTex, samp, inp.uv, 0.0).rgb, vec3<f32>(0.0));
+  let centerCocData = textureSampleLevel(cocTex, samp, inp.uv, 0.0);
+  let dilateData = textureSampleLevel(dilateTex, samp, inp.uv, 0.0);
+
+  let centerCoc = centerCocData.r;
+  let centerDepth = centerCocData.g;
+  let centerCov = centerCocData.b;
+  let centerAbsCoc = abs(centerCoc);
+  let maxAnyR = dilateData.g;
+
+  // Continuous gather radius across CoC = 0 (zero hard near/far sign switch)
+  let gatherR = min(max(centerAbsCoc, maxAnyR), maxR);
+  if (gatherR < 0.75) {
+    return vec4<f32>(centerHdr, 1.0);
+  }
+
+  let centeredScreen = inp.uv - vec2<f32>(0.5);
+  let jitter = ignBokeh(inp.pos.xy, frame);
+  let baseAngle = jitter * 6.2831853;
+  let centerIsOpaque = centerCov > 0.02;
+
+  // Unified continuous PSF accumulators (bg/surface + overlapping foreground scatter)
+  var surfAcc = vec3<f32>(0.0);
+  var surfW = 0.0;
+  var fgAcc = vec3<f32>(0.0);
+  var fgW = 0.0;
+  var fgCover = 0.0;
+  var apertureArea = 0.0;
+
+  // Always seed sharp center pixel smoothly when center is an opaque surface near focal plane
+  let centerSharpW = select(0.0, (1.0 - smoothstep(0.5, 4.5, centerAbsCoc)) * 2.5, centerIsOpaque);
+  if (centerSharpW > 0.0001) {
+    surfAcc = surfAcc + centerHdr * centerSharpW;
+    surfW = surfW + centerSharpW;
+  }
+
+  // 96-tap area-uniform polygonal Vogel spiral mapped onto iris diaphragm
+  let TAP_COUNT = 96;
+  let invTaps = 1.0 / f32(TAP_COUNT);
+
+  for (var k: i32 = 0; k < 96; k = k + 1) {
+    let fk = f32(k);
+    let rNorm = sqrt((fk + 0.5) * invTaps);
+    let theta = fk * 2.3999632 + baseAngle;
+    let polyScale = irisRadiusScale(theta, blades, curvature, rot);
+    let diskPos = vec2<f32>(cos(theta), sin(theta)) * (rNorm * polyScale);
+
+    let ceW = catsEyeWeight(diskPos, centeredScreen, catsEye);
+    if (ceW <= 0.01) { continue; }
+
+    // Spherical aberration outer-rim ring weighting ("soap-bubble" optical bokeh character)
+    let rimBoost = 1.0 + rimAmt * smoothstep(0.62, 0.99, rNorm) * smoothstep(2.0, 12.0, gatherR);
+    let tapBase = ceW * rimBoost;
+    apertureArea = apertureArea + tapBase;
+
+    // Anamorphic oval squeeze along Y
+    let offsetPx = vec2<f32>(diskPos.x, diskPos.y * anamorphic) * gatherR;
+    let distPx = length(vec2<f32>(diskPos.x, diskPos.y)) * gatherR;
+
+    // Longitudinal Chromatic Aberration (LoCA) proportional to actual defocus
+    let locAmt = chromaAmt * 0.085 * smoothstep(1.5, 10.0, gatherR);
+    let uvG = clamp(inp.uv + offsetPx * texel, vec2<f32>(0.0005), vec2<f32>(0.9995));
+    let uvR = clamp(inp.uv + offsetPx * (1.0 + locAmt) * texel, vec2<f32>(0.0005), vec2<f32>(0.9995));
+    let uvB = clamp(inp.uv + offsetPx * (1.0 - locAmt) * texel, vec2<f32>(0.0005), vec2<f32>(0.9995));
+
+    let sCocData = textureSampleLevel(cocTex, samp, uvG, 0.0);
+    let sCoc = sCocData.r;
+    let sDepth = sCocData.g;
+    let sCov = sCocData.b;
+    let sAbsCoc = abs(sCoc);
+
+    let sG = max(textureSampleLevel(hdrTex, samp, uvG, 0.0).rgb, vec3<f32>(0.0));
+    var sCol = sG;
+    if (locAmt > 0.002) {
+      let sR = max(textureSampleLevel(hdrTex, samp, uvR, 0.0).r, 0.0);
+      let sB = max(textureSampleLevel(hdrTex, samp, uvB, 0.0).b, 0.0);
+      sCol = vec3<f32>(sR, sG.g, sB);
+    }
+
+    let sLum = dot(sCol, vec3<f32>(0.2126, 0.7152, 0.0722));
+    // Identical continuous specular energy curve on both opaque & void pixels (zero boundary moat)
+    let hiBoost = 1.0 + max(0.0, sLum - hiThr) * hiGain * smoothstep(4.0, 18.0, sAbsCoc);
+
+    // Depth relationship between sample s and center pixel p
+    let depthDelta = sDepth - centerDepth;
+    let isDistinctFg = centerIsOpaque && sCov > 0.02 && depthDelta < -45.0;
+
+    if (isDistinctFg) {
+      // Truly separate foreground object in front of a farther surface:
+      // scatters over center ONLY if the foreground object itself is defocused (sAbsCoc >= distPx)
+      let fgReach = 1.0 - smoothstep(max(0.1, sAbsCoc - 1.5), sAbsCoc + 1.5, distPx);
+      if (fgReach > 0.001 && sAbsCoc > 1.2) {
+        let wFg = fgReach * tapBase * hiBoost;
+        let fgTint = vec3<f32>(1.0 + locAmt * 0.65 * rNorm, 1.0, 1.0 - locAmt * 0.45 * rNorm);
+        fgAcc = fgAcc + sCol * fgTint * wFg;
+        fgW = fgW + wFg;
+        fgCover = fgCover + fgReach * tapBase;
+      }
+    } else if (centerIsOpaque) {
+      // Continuous surface (same plane crossing CoC=0 smoothly, OR background behind center):
+      let notOccluding = smoothstep(-45.0, -10.0, depthDelta);
+      let effR = select(centerAbsCoc, min(max(centerAbsCoc, sAbsCoc), max(centerAbsCoc * 1.35 + 1.5, sAbsCoc)), sCov > 0.02);
+      let reach = 1.0 - smoothstep(max(0.1, effR - 1.5), effR + 1.5, distPx);
+      let w = reach * select(1.0, notOccluding, sCov > 0.02) * tapBase;
+      if (w > 0.0001) {
+        let signBias = clamp(sCoc * 0.08, -1.0, 1.0) * locAmt * 0.55 * rNorm;
+        let locTint = vec3<f32>(1.0 - signBias, 1.0, 1.0 + signBias);
+        surfAcc = surfAcc + sCol * locTint * (w * hiBoost);
+        surfW = surfW + w;
+      }
+    } else {
+      // Empty #000000 void pixel: ANY defocused object (near or far!) bleeds freely into void
+      // using the EXACT same hiBoost and continuous PSF normalization as adjacent surface pixels
+      if (sCov > 0.02 && sAbsCoc > 0.8) {
+        let reach = 1.0 - smoothstep(max(0.1, sAbsCoc - 1.5), sAbsCoc + 1.5, distPx);
+        if (reach > 0.001) {
+          let wVoidHit = reach * tapBase;
+          let signBias = clamp(sCoc * 0.08, -1.0, 1.0) * locAmt * 0.55 * rNorm;
+          let locTint = vec3<f32>(1.0 - signBias, 1.0, 1.0 + signBias);
+          surfAcc = surfAcc + sCol * locTint * (wVoidHit * hiBoost);
+          surfW = surfW + wVoidHit;
+        }
+      } else {
+        let voidReach = 1.0 - smoothstep(max(0.1, gatherR - 1.5), gatherR + 1.5, distPx);
+        surfAcc = surfAcc + sCol * (voidReach * tapBase);
+        surfW = surfW + voidReach * tapBase;
+      }
+    }
+  }
+
+  // Unified continuous normalization across surface/void boundaries
+  let denom = max(surfW, 1e-4);
+  var outCol = select(centerHdr, surfAcc / denom, surfW > 1e-4);
+
+  // Composite truly separate defocused foreground objects smoothly over background/sharp surfaces
+  if (fgW > 1e-4) {
+    let fgCol = fgAcc / fgW;
+    let fgAlpha = clamp(fgCover / max(apertureArea * 0.85, 1.0), 0.0, 1.0);
+    outCol = mix(outCol, fgCol, fgAlpha);
+  }
+
+  // Preserve 100% razor-sharp opaque pixels directly on the focal plane (unless occluded by blurry fg)
+  let sharpFactor = (1.0 - smoothstep(0.25, 1.4, centerAbsCoc)) * smoothstep(0.02, 0.25, centerCov);
+  let fgBlock = clamp(fgCover / max(apertureArea * 0.5, 1.0), 0.0, 1.0);
+  outCol = mix(outCol, centerHdr, sharpFactor * (1.0 - fgBlock));
+
+  return vec4<f32>(max(outCol, vec3<f32>(0.0)), 1.0);
+}
+`
+);
+var BOKEH_POST_WGSL = (
+  /* wgsl */
+  `
+struct BokehUniforms {
+  b0: vec4<f32>,
+  b1: vec4<f32>,
+  b2: vec4<f32>,
+  b3: vec4<f32>,
+};
+
+@group(0) @binding(0) var samp: sampler;
+@group(0) @binding(1) var bokehTex: texture_2d<f32>;
+@group(0) @binding(2) var cocTex: texture_2d<f32>;
+@group(0) @binding(3) var dilateTex: texture_2d<f32>;
+@group(0) @binding(4) var<uniform> u: BokehUniforms;
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_post(@builtin(vertex_index) vid: u32) -> VsOut {
+  var pts = array<vec2<f32>, 3>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>( 3.0, -1.0),
+    vec2<f32>(-1.0,  3.0)
+  );
+  let p = pts[vid];
+  var out: VsOut;
+  out.pos = vec4<f32>(p, 0.0, 1.0);
+  out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+  return out;
+}
+
+@fragment
+fn fs_bokeh_post(inp: VsOut) -> @location(0) vec4<f32> {
+  let dims = max(u.b0.xy, vec2<f32>(1.0));
+  let texel = vec2<f32>(1.0) / dims;
+  let cCol = max(textureSampleLevel(bokehTex, samp, inp.uv, 0.0).rgb, vec3<f32>(0.0));
+  let cCoc = textureSampleLevel(cocTex, samp, inp.uv, 0.0);
+  let dData = textureSampleLevel(dilateTex, samp, inp.uv, 0.0);
+
+  let blurAmt = max(abs(cCoc.r), dData.g);
+  let isSharpSurface = cCoc.b > 0.05 && abs(cCoc.r) < 1.5 && dData.r < 1.5;
+  if (blurAmt < 2.2 || isSharpSurface) {
+    return vec4<f32>(cCol, 1.0);
+  }
+
+  let stepPx = clamp(blurAmt * 0.065, 1.0, 3.0);
+  let off = texel * stepPx;
+
+  // Separable 3x3 tent kernel (weights 4 / 2 / 1 = 16)
+  var acc = cCol * 4.0;
+  acc = acc + max(textureSampleLevel(bokehTex, samp, clamp(inp.uv + vec2<f32>(-off.x, 0.0), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb, vec3<f32>(0.0)) * 2.0;
+  acc = acc + max(textureSampleLevel(bokehTex, samp, clamp(inp.uv + vec2<f32>( off.x, 0.0), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb, vec3<f32>(0.0)) * 2.0;
+  acc = acc + max(textureSampleLevel(bokehTex, samp, clamp(inp.uv + vec2<f32>(0.0, -off.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb, vec3<f32>(0.0)) * 2.0;
+  acc = acc + max(textureSampleLevel(bokehTex, samp, clamp(inp.uv + vec2<f32>(0.0,  off.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb, vec3<f32>(0.0)) * 2.0;
+
+  acc = acc + max(textureSampleLevel(bokehTex, samp, clamp(inp.uv + vec2<f32>(-off.x, -off.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb, vec3<f32>(0.0));
+  acc = acc + max(textureSampleLevel(bokehTex, samp, clamp(inp.uv + vec2<f32>( off.x, -off.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb, vec3<f32>(0.0));
+  acc = acc + max(textureSampleLevel(bokehTex, samp, clamp(inp.uv + vec2<f32>(-off.x,  off.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb, vec3<f32>(0.0));
+  acc = acc + max(textureSampleLevel(bokehTex, samp, clamp(inp.uv + vec2<f32>( off.x,  off.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb, vec3<f32>(0.0));
+
+  let smoothCol = acc / 16.0;
+  let blend = smoothstep(2.2, 7.0, blurAmt);
+  return vec4<f32>(mix(cCol, smoothCol, blend), 1.0);
+}
+`
+);
+
+// dist/camera3d.js
 function normalize3(x, y, z) {
   const len = Math.hypot(x, y, z);
   if (len < 1e-6)
@@ -1746,6 +2286,8 @@ var Camera3D = class {
   up = [0, 1, 0];
   near = 10;
   far = 12e3;
+  /** Physical cinema-lens bokeh optics config (active whenever `aperture > 0`). */
+  bokeh = { ...DEFAULT_CAMERA_BOKEH };
   focusTarget = null;
   shakeSpec = null;
   constructor() {
@@ -1893,6 +2435,11 @@ var Camera3D = class {
         ]
       };
     });
+  }
+  /** Configures physical cinema-lens bokeh optics (polygonal iris blades, anamorphic oval squeeze, cat's-eye, rim, HDR highlight gain, LoCA). */
+  setBokeh(opts) {
+    this.bokeh = resolveCameraBokeh({ ...this.bokeh, ...opts });
+    return this;
   }
   /** Automatically tracks `focusDistance` to a static point or moving `Node3D` (pass `null` to disable). */
   focusOn(nodeOrPoint) {
@@ -2248,6 +2795,7 @@ var Node3D = class {
   scale;
   stylize;
   glass;
+  oled;
   renderOrder;
   castShadow;
   dpr;
@@ -2280,6 +2828,7 @@ var Node3D = class {
     this.scale = createScaleProxy(this.scaleX, this.scaleY, this.scaleZ);
     this.stylize = opts.stylize ?? true;
     this.glass = opts.glass;
+    this.oled = opts.oled;
     this.renderOrder = opts.renderOrder ?? 0;
     this.castShadow = opts.castShadow ?? false;
     this.dpr = opts.dpr ?? 2;
@@ -8257,6 +8806,8 @@ __export(looks_exports, {
   HALFTONE_COLOR_MODE_INDEX: () => HALFTONE_COLOR_MODE_INDEX,
   HALFTONE_POST_WGSL: () => HALFTONE_POST_WGSL,
   HalftoneLook: () => HalftoneLook,
+  MACRO_SCREEN_POST_WGSL: () => MACRO_SCREEN_POST_WGSL,
+  MacroScreenLook: () => MacroScreenLook,
   PIXEL_PALETTES: () => PIXEL_PALETTES,
   PIXEL_PALETTE_PRESET_INDEX: () => PIXEL_PALETTE_PRESET_INDEX,
   PIXEL_POST_WGSL: () => PIXEL_POST_WGSL,
@@ -8269,10 +8820,12 @@ __export(looks_exports, {
   evaluateDitherPixel: () => evaluateDitherPixel,
   evaluateDitherThreshold: () => evaluateDitherThreshold,
   halftoneLook: () => halftoneLook,
+  macroScreenLook: () => macroScreenLook,
   mapLuminancePalette: () => mapLuminancePalette,
   packAsciiUniforms: () => packAsciiUniforms,
   packDitherUniforms: () => packDitherUniforms,
   packHalftoneUniforms: () => packHalftoneUniforms,
+  packMacroScreenUniforms: () => packMacroScreenUniforms,
   packPixelUniforms: () => packPixelUniforms,
   packSpatialGlassUniforms: () => packSpatialGlassUniforms,
   pixelLook: () => pixelLook,
@@ -9515,6 +10068,393 @@ fn fs_pixel(inp: VsOut) -> @location(0) vec4<f32> {
 `
 );
 
+// dist/looks/macroScreen.js
+var MacroScreenLook = class {
+  kind = "macroScreen";
+  mix;
+  glitch;
+  ambientTear;
+  glitchRgbSplit;
+  bloomIntensity;
+  bloomThreshold;
+  bloomRadius;
+  anamorphicStreak;
+  chromaticAberration;
+  vignette;
+  grain;
+  halationTint;
+  constructor(opts = {}) {
+    this.mix = resolveLookProp(opts.mix, 1);
+    this.glitch = resolveLookProp(opts.glitch, 0);
+    this.ambientTear = resolveLookProp(opts.ambientTear, 0.14);
+    this.glitchRgbSplit = resolveLookProp(opts.glitchRgbSplit, 0.85);
+    this.bloomIntensity = resolveLookProp(opts.bloomIntensity, 0.52);
+    this.bloomThreshold = resolveLookProp(opts.bloomThreshold, 0.52);
+    this.bloomRadius = resolveLookProp(opts.bloomRadius, 1.35);
+    this.anamorphicStreak = resolveLookProp(opts.anamorphicStreak, 0.28);
+    this.chromaticAberration = resolveLookProp(opts.chromaticAberration, 0.45);
+    this.vignette = resolveLookProp(opts.vignette, 0.78);
+    this.grain = resolveLookProp(opts.grain, 0.038);
+    this.halationTint = resolveLookColorProp(opts.halationTint, "#93C5FD");
+  }
+  /**
+   * Returns a declarative timeline `Action` that spikes `glitch` (`0 -> peak -> 0`)
+   * for crisp horizontal chromatic slit-scan transitions between shots.
+   */
+  pulseGlitch(opts = {}) {
+    const peak = clamp(opts.peak ?? 0.95, 0, 1);
+    const attack = Math.max(0.01, opts.attack ?? 0.07);
+    const hold = Math.max(0, opts.hold ?? 0.04);
+    const decay = Math.max(0.02, opts.decay ?? 0.24);
+    const delay = Math.max(0, opts.delay ?? 0);
+    const steps = [];
+    if (delay > 0) {
+      steps.push({ kind: "wait", duration: delay });
+    }
+    steps.push(this.glitch.to(peak, { duration: attack, ease: "easeOutCubic" }));
+    if (hold > 0) {
+      steps.push({ kind: "wait", duration: hold });
+    }
+    steps.push(this.glitch.to(0, { duration: decay, ease: "easeOutExpo" }));
+    return createChainAction(steps);
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  getProps() {
+    return [
+      this.mix,
+      this.glitch,
+      this.ambientTear,
+      this.glitchRgbSplit,
+      this.bloomIntensity,
+      this.bloomThreshold,
+      this.bloomRadius,
+      this.anamorphicStreak,
+      this.chromaticAberration,
+      this.vignette,
+      this.grain,
+      this.halationTint
+    ];
+  }
+};
+function macroScreenLook(opts) {
+  return new MacroScreenLook(opts);
+}
+function packMacroScreenUniforms(look, outputWidth, outputHeight, t, frameIndex = 0, toneMapMode = "agx") {
+  const buf = new Float32Array(20);
+  const [tr, tg, tb] = parseHexRgb01(evalLookProp(look.halationTint, t));
+  const tmNum = typeof toneMapMode === "number" ? toneMapMode : TONE_MAP_INDEX[toneMapMode] ?? TONE_MAP_INDEX.agx;
+  buf[0] = clamp(evalLookProp(look.mix, t), 0, 1);
+  buf[1] = clamp(evalLookProp(look.glitch, t), 0, 1);
+  buf[2] = clamp(evalLookProp(look.ambientTear, t), 0, 1);
+  buf[3] = clamp(evalLookProp(look.glitchRgbSplit, t), 0, 1.5);
+  buf[4] = clamp(evalLookProp(look.bloomIntensity, t), 0, 3);
+  buf[5] = clamp(evalLookProp(look.bloomThreshold, t), 0.1, 3);
+  buf[6] = clamp(evalLookProp(look.bloomRadius, t), 0.2, 4);
+  buf[7] = clamp(evalLookProp(look.anamorphicStreak, t), 0, 2);
+  buf[8] = clamp(evalLookProp(look.chromaticAberration, t), 0, 2);
+  buf[9] = clamp(evalLookProp(look.vignette, t), 0, 1.5);
+  buf[10] = clamp(evalLookProp(look.grain, t), 0, 0.3);
+  buf[11] = Number.isFinite(tmNum) ? tmNum : 1;
+  buf[12] = srgbChannelToLinear(tr);
+  buf[13] = srgbChannelToLinear(tg);
+  buf[14] = srgbChannelToLinear(tb);
+  buf[15] = Number.isFinite(t) ? t : 0;
+  buf[16] = Math.max(1, outputWidth);
+  buf[17] = Math.max(1, outputHeight);
+  buf[18] = Number.isFinite(frameIndex) ? frameIndex : 0;
+  buf[19] = 0;
+  return buf;
+}
+var MACRO_SCREEN_POST_WGSL = (
+  /* wgsl */
+  `
+struct MacroScreenUniforms {
+  // m0: (mix, glitch, ambientTear, glitchRgbSplit)
+  m0: vec4<f32>,
+  // m1: (bloomIntensity, bloomThreshold, bloomRadius, anamorphicStreak)
+  m1: vec4<f32>,
+  // m2: (chromaticAberration, vignette, grain, toneMapMode)
+  m2: vec4<f32>,
+  // m3: (tintR_lin, tintG_lin, tintB_lin, timeSec)
+  m3: vec4<f32>,
+  // m4: (outWidth, outHeight, frameIndex, 0)
+  m4: vec4<f32>,
+};
+
+@group(0) @binding(0) var samp: sampler;
+@group(0) @binding(1) var hdrTex: texture_2d<f32>;
+@group(0) @binding(2) var<uniform> u: MacroScreenUniforms;
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_post(@builtin(vertex_index) vid: u32) -> VsOut {
+  var pts = array<vec2<f32>, 3>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>( 3.0, -1.0),
+    vec2<f32>(-1.0,  3.0)
+  );
+  let p = pts[vid];
+  var out: VsOut;
+  out.pos = vec4<f32>(p, 0.0, 1.0);
+  out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+  return out;
+}
+
+fn linToSrgb(c: vec3<f32>) -> vec3<f32> {
+  let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+  return select(
+    x * 12.92,
+    1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055),
+    x > vec3<f32>(0.0031308)
+  );
+}
+
+fn hash11(p: f32) -> f32 {
+  var x = fract(p * 0.1031);
+  x = x * (x + 33.33);
+  x = x * (x + x);
+  return fract(x);
+}
+
+fn hash12(p: vec2<f32>) -> f32 {
+  var p3 = fract(vec3<f32>(p.x, p.y, p.x) * 0.1031);
+  p3 = p3 + vec3<f32>(dot(p3, p3.yzx + vec3<f32>(33.33)));
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+fn ignNoise(px: vec2<f32>, frame: f32) -> f32 {
+  let p = px + vec2<f32>(frame * 5.588238, frame * 2.138923);
+  return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+}
+
+fn softKneeBright(c: vec3<f32>, threshold: f32) -> vec3<f32> {
+  let col = max(c, vec3<f32>(0.0));
+  let lum = max(col.r, max(col.g, col.b));
+  let knee = max(0.16, threshold * 0.35);
+  let soft = clamp(lum - threshold + knee, 0.0, 2.0 * knee);
+  let contrib = max(lum - threshold, (soft * soft) / max(4.0 * knee, 1e-4));
+  let scale = contrib / max(lum, 1e-4);
+  return col * scale;
+}
+
+fn sampleClamped(uv: vec2<f32>) -> vec3<f32> {
+  let suv = clamp(uv, vec2<f32>(0.0005), vec2<f32>(0.9995));
+  return max(textureSampleLevel(hdrTex, samp, suv, 0.0).rgb, vec3<f32>(0.0));
+}
+
+fn sampleDualKawaseBloom(uv: vec2<f32>, texel: vec2<f32>, threshold: f32, radius: f32) -> vec3<f32> {
+  // Smooth contiguous 3-ring Gaussian optical halation (zero discrete ghost copies on thin text)
+  let r1 = texel * (1.5 * radius);
+  let r2 = texel * (3.4 * radius);
+  let r3 = texel * (6.2 * radius);
+
+  var acc = softKneeBright(sampleClamped(uv), threshold) * 4.5;
+  var wSum = 4.5;
+
+  // Inner 8-tap ring (cardinal + diagonal)
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>(-r1.x, 0.0)), threshold) * 2.4;
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>( r1.x, 0.0)), threshold) * 2.4;
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>(0.0, -r1.y)), threshold) * 2.4;
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>(0.0,  r1.y)), threshold) * 2.4;
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>(-r1.x, -r1.y)), threshold) * 1.8;
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>( r1.x, -r1.y)), threshold) * 1.8;
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>(-r1.x,  r1.y)), threshold) * 1.8;
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>( r1.x,  r1.y)), threshold) * 1.8;
+  wSum = wSum + 16.8;
+
+  // Mid 8-tap Gaussian ring
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>(-r2.x, 0.0)), threshold) * 1.1;
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>( r2.x, 0.0)), threshold) * 1.1;
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>(0.0, -r2.y)), threshold) * 1.1;
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>(0.0,  r2.y)), threshold) * 1.1;
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>(-r2.x * 0.72, -r2.y * 0.72)), threshold) * 0.9;
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>( r2.x * 0.72, -r2.y * 0.72)), threshold) * 0.9;
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>(-r2.x * 0.72,  r2.y * 0.72)), threshold) * 0.9;
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>( r2.x * 0.72,  r2.y * 0.72)), threshold) * 0.9;
+  wSum = wSum + 8.0;
+
+  // Soft outer optical veil
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>(-r3.x, 0.0)), threshold) * 0.45;
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>( r3.x, 0.0)), threshold) * 0.45;
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>(0.0, -r3.y)), threshold) * 0.45;
+  acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>(0.0,  r3.y)), threshold) * 0.45;
+  wSum = wSum + 1.8;
+
+  return acc / wSum;
+}
+
+fn sampleAnamorphicStreak(uv: vec2<f32>, texel: vec2<f32>, threshold: f32, radius: f32) -> vec3<f32> {
+  // Dense horizontal Gaussian streak (tight 2.4px step prevents discrete ghosting on text)
+  var acc = vec3<f32>(0.0);
+  var wSum = 0.0;
+  let stepX = texel.x * (2.4 * radius);
+  for (var i: i32 = -7; i <= 7; i = i + 1) {
+    let fi = f32(i);
+    let w = exp(-(fi * fi) * 0.09);
+    acc = acc + softKneeBright(sampleClamped(uv + vec2<f32>(fi * stepX, 0.0)), threshold) * w;
+    wSum = wSum + w;
+  }
+  return acc / max(wSum, 1e-4);
+}
+
+fn toneMapHighlight(colIn: vec3<f32>, mode: f32) -> vec3<f32> {
+  let col = max(colIn, vec3<f32>(0.0));
+  let maxC = max(col.r, max(col.g, col.b));
+  if (mode < 0.5 || maxC <= 1.0) {
+    return clamp(col, vec3<f32>(0.0), vec3<f32>(1.0));
+  }
+  let excess = maxC - 1.0;
+  let normCol = col / maxC;
+  if (mode < 1.5) {
+    let agx = mat3x3<f32>(
+      vec3<f32>(0.84247906, 0.04232824, 0.04237565),
+      vec3<f32>(0.07843360, 0.87846864, 0.07843360),
+      vec3<f32>(0.07922375, 0.07916613, 0.87914297)
+    );
+    let rot = agx * col;
+    let rMax = max(rot.r, max(rot.g, rot.b));
+    let hue = mix(normCol, rot / max(rMax, 1e-5), 1.0 - exp(-excess * 0.72));
+    return clamp(mix(hue, vec3<f32>(1.0), 1.0 - exp(-excess * 0.44)), vec3<f32>(0.0), vec3<f32>(1.0));
+  }
+  let aces = mat3x3<f32>(
+    vec3<f32>(0.790, 0.070, 0.045),
+    vec3<f32>(0.155, 0.845, 0.115),
+    vec3<f32>(0.055, 0.085, 0.840)
+  );
+  let rot = aces * col;
+  let rMax = max(rot.r, max(rot.g, rot.b));
+  let hue = mix(normCol, rot / max(rMax, 1e-5), 1.0 - exp(-excess * 0.88));
+  return clamp(mix(hue, vec3<f32>(1.0), 1.0 - 1.0 / (1.0 + excess * 0.62)), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+@fragment
+fn fs_macro_screen(inp: VsOut) -> @location(0) vec4<f32> {
+  let mixAmt = clamp(u.m0.x, 0.0, 1.0);
+  let glitch = clamp(u.m0.y, 0.0, 1.0) * mixAmt;
+  let ambientTear = clamp(u.m0.z, 0.0, 1.0) * mixAmt;
+  let rgbSplit = clamp(u.m0.w, 0.0, 1.5);
+
+  let bloomIntensity = u.m1.x;
+  let bloomThreshold = u.m1.y;
+  let bloomRadius = max(0.2, u.m1.z);
+  let anamorphic = u.m1.w;
+
+  let chromaAmt = u.m2.x;
+  let vignetteAmt = u.m2.y;
+  let grainAmt = u.m2.z;
+  let toneMapMode = u.m2.w;
+
+  let tintCol = u.m3.rgb;
+  let timeSec = u.m3.w;
+  let frame = u.m4.z;
+
+  let dims = vec2<f32>(textureDimensions(hdrTex, 0));
+  let texel = vec2<f32>(1.0) / max(dims, vec2<f32>(1.0));
+
+  // Quantized step clocks so analog scanline tears crackle organically instead of swimming
+  let tickFast = floor(timeSec * 28.0);
+  let tickSlow = floor(timeSec * 10.0);
+
+  // Multi-scale horizontal row bands (fine 3px scanlines, medium 18px ribbons, wide 72px shear bands)
+  let rowFine = floor(inp.uv.y * 320.0);
+  let rowMed = floor(inp.uv.y * 62.0);
+  let rowWide = floor(inp.uv.y * 15.0);
+
+  let hFine = hash12(vec2<f32>(rowFine, tickFast)) * 2.0 - 1.0;
+  let hMed = hash12(vec2<f32>(rowMed, tickFast + 17.3)) * 2.0 - 1.0;
+  let hWide = hash12(vec2<f32>(rowWide, tickSlow + 91.7)) * 2.0 - 1.0;
+
+  // Sparse living micro-tear bands on steady frames (only ~7% of ribbons jitter subtly)
+  let tearGate = step(0.925, hash12(vec2<f32>(rowMed, tickSlow + 3.1)));
+  let fineGate = step(0.86, hash12(vec2<f32>(rowFine, tickFast + 5.7)));
+  let ambientShiftX =
+    ambientTear * (tearGate * hMed * 0.016 + fineGate * hFine * 0.0055);
+
+  // Heavy horizontal slit-scan shear during glitch transition bursts
+  let g2 = glitch * glitch;
+  let glitchShiftX =
+    glitch * (hFine * 0.045 + hMed * 0.11 + hWide * 0.16) * (0.45 + 0.55 * abs(hMed)) +
+    g2 * hFine * 0.14;
+  let totalShiftX = ambientShiftX + glitchShiftX;
+
+  let warpedUv = vec2<f32>(inp.uv.x + totalShiftX, inp.uv.y);
+
+  // Radial macro lens chromatic dispersion + horizontal tear RGB split
+  let centered = inp.uv - vec2<f32>(0.5);
+  let rad2 = dot(centered, centered);
+  let lensShift = centered * rad2 * chromaAmt * mixAmt * 0.016;
+  let tearSplit = vec2<f32>(
+    (abs(ambientShiftX) * 1.15 + glitch * (0.012 + 0.032 * abs(hMed))) * rgbSplit,
+    0.0
+  );
+
+  var hdrCol = vec3<f32>(0.0);
+  if (glitch > 0.025) {
+    // 9-tap directional horizontal slit-scan smear turning bright UI glyphs into luminous streaks
+    let smearSpan = (0.028 + 0.135 * glitch) * (0.55 + 0.75 * abs(hFine));
+    var acc = vec3<f32>(0.0);
+    var wSum = 0.0;
+    for (var i: i32 = -4; i <= 4; i = i + 1) {
+      let fi = f32(i) * 0.25;
+      let w = exp(-abs(fi) * 1.35);
+      let sBase = warpedUv + vec2<f32>(fi * smearSpan, 0.0);
+      let r = sampleClamped(sBase + lensShift + tearSplit).r;
+      let g = sampleClamped(sBase).g;
+      let b = sampleClamped(sBase - lensShift - tearSplit * 1.15).b;
+      acc = acc + vec3<f32>(r, g, b) * w;
+      wSum = wSum + w;
+    }
+    hdrCol = acc / max(wSum, 1e-4);
+    // Subtle luminous scanline modulation inside active glitch streaks
+    let scanPulse = 0.88 + 0.24 * sin(inp.pos.y * 1.4 + tickFast * 2.1);
+    hdrCol = hdrCol * mix(1.0, scanPulse, glitch * 0.65);
+  } else {
+    let r = sampleClamped(warpedUv + lensShift + tearSplit).r;
+    let g = sampleClamped(warpedUv).g;
+    let b = sampleClamped(warpedUv - lensShift - tearSplit).b;
+    hdrCol = vec3<f32>(r, g, b);
+  }
+
+  // Dual-Kawase optical halation & bloom
+  if (bloomIntensity * mixAmt > 0.001) {
+    let bloom = sampleDualKawaseBloom(warpedUv, texel, bloomThreshold, bloomRadius);
+    let bloomTint = mix(vec3<f32>(1.0), tintCol, 0.42);
+    hdrCol = hdrCol + bloom * bloomTint * bloomIntensity * mixAmt;
+  }
+
+  // Horizontal cool anamorphic streak (amplified subtly during glitch bursts)
+  let effStreak = (anamorphic + glitch * 0.55) * mixAmt;
+  if (effStreak > 0.001) {
+    let streak = sampleAnamorphicStreak(warpedUv, texel, bloomThreshold * 0.88, bloomRadius);
+    hdrCol = hdrCol + streak * tintCol * effStreak * 0.62;
+  }
+
+  // Deep dark-room optical spotlight vignette
+  if (vignetteAmt * mixAmt > 0.001) {
+    let vVec = centered * vec2<f32>(1.18, 1.32);
+    let vDist = length(vVec);
+    let vig = 1.0 - smoothstep(0.28, 0.92, vDist) * clamp(vignetteAmt, 0.0, 1.35) * mixAmt;
+    hdrCol = hdrCol * max(vig, 0.02);
+  }
+
+  let mapped = toneMapHighlight(hdrCol, toneMapMode);
+  var srgb = linToSrgb(mapped);
+
+  // Subtle 35mm cinema film grain + anti-banding IGN dither
+  let n = ignNoise(inp.pos.xy, frame) - 0.5;
+  let grainSig = n * grainAmt * mixAmt;
+  let ditherSig = n / 255.0;
+  srgb = clamp(srgb + vec3<f32>(grainSig + ditherSig), vec3<f32>(0.0), vec3<f32>(1.0));
+
+  return vec4<f32>(srgb, 1.0);
+}
+`
+);
+
 // dist/gpuStage3d.js
 var MAX_MIP_LEVELS = 6;
 var MAX_SHADOW_CASTERS = 16;
@@ -9661,7 +10601,7 @@ struct QuadUniforms {
   q1: vec4<f32>,
   // q2: (outW, outH, texW, texH)
   q2: vec4<f32>,
-  // q3: (nearPlane, velocityScale, 0, 0)
+  // q3: (nearPlane, velocityScale, oledIntensity, oledPitch)
   q3: vec4<f32>,
 };
 
@@ -9714,6 +10654,9 @@ fn ignQ(px: vec2<f32>, frame: f32) -> f32 {
 
 @fragment
 fn fs_quad(inp: VsOut) -> @location(0) vec4<f32> {
+  // Derivatives evaluated in uniform control flow for perspective-locked OLED Nyquist fade
+  let duvDx = dpdx(inp.uv);
+  let duvDy = dpdy(inp.uv);
   let op = u.q0.z;
   let emGain = u.q0.w;
   let focusDist = u.q1.x;
@@ -9721,18 +10664,24 @@ fn fs_quad(inp: VsOut) -> @location(0) vec4<f32> {
   let frame = u.q1.z;
   let maxMip = u.q1.w;
   let texSize = max(u.q2.zw, vec2<f32>(1.0));
+  let oledIntensity = clamp(u.q3.z, 0.0, 1.0);
+  let oledPitch = u.q3.w;
 
-  let cocPx = clamp(abs(inp.viewDepth - focusDist) * aperture * 0.055, 0.0, 44.0);
+  let nearP = max(u.q3.x, 1.0);
+  let z = max(inp.viewDepth, nearP);
+  let zf = max(focusDist, nearP);
+  let cocPx = clamp(abs((z - zf) / z) * aperture * 64.0, 0.0, 64.0);
   let velPx = length(inp.velUv * texSize);
   var sampleCol = vec4<f32>(0.0);
 
-  if (cocPx < 0.45 && velPx < 0.75) {
+  // Physical cinema bokeh runs full-screen post-stage on Linear HDR (zero quad-edge clipping);
+  // fs_quad stays razor-sharp and preserves clean velocity motion blur without disabling bokeh.
+  if (velPx < 0.75) {
     sampleCol = textureSampleLevel(quadTex, samp, inp.uv, 0.0);
-  } else if (velPx >= 0.75) {
+  } else {
     let n = ignQ(inp.pos.xy, frame);
     let halfTaps = select(4, 8, velPx > 8.0);
     let invN = 1.0 / f32(halfTaps);
-    let mip = clamp(log2(max(1.0, cocPx * 0.45)), 0.0, maxMip);
     var acc = vec4<f32>(0.0);
     var wSum = 0.0;
     for (var i: i32 = -halfTaps; i <= halfTaps; i = i + 1) {
@@ -9740,35 +10689,34 @@ fn fs_quad(inp: VsOut) -> @location(0) vec4<f32> {
       let w = 1.0 - abs(f) * 0.45;
       let suv = inp.uv - inp.velUv * f * 0.5;
       if (suv.x >= 0.0 && suv.x <= 1.0 && suv.y >= 0.0 && suv.y <= 1.0) {
-        acc = acc + textureSampleLevel(quadTex, samp, suv, mip) * w;
+        acc = acc + textureSampleLevel(quadTex, samp, suv, 0.0) * w;
       }
       wSum = wSum + w;
-    }
-    sampleCol = acc / max(wSum, 1e-4);
-  } else {
-    let n = ignQ(inp.pos.xy, frame);
-    let baseAngle = n * 6.2831853;
-    let mip = clamp(log2(max(1.0, cocPx * 0.28)), 0.0, maxMip);
-    let radiusUv = vec2<f32>(cocPx) / texSize;
-    var acc = vec4<f32>(0.0);
-    var wSum = 0.0;
-    for (var k: i32 = 0; k < 20; k = k + 1) {
-      let fk = f32(k);
-      let r = sqrt((fk + 0.5) / 20.0);
-      let theta = fk * 2.3999632 + baseAngle;
-      let off = vec2<f32>(cos(theta), sin(theta)) * r * radiusUv;
-      let suv = inp.uv + off;
-      if (suv.x >= 0.0 && suv.x <= 1.0 && suv.y >= 0.0 && suv.y <= 1.0) {
-        acc = acc + textureSampleLevel(quadTex, samp, suv, mip);
-      }
-      wSum = wSum + 1.0;
     }
     sampleCol = acc / max(wSum, 1e-4);
   }
 
   let a = sampleCol.a * op;
   if (a <= 1e-4) { discard; }
-  return vec4<f32>(sampleCol.rgb * op * emGain, a);
+  var rgbOut = sampleCol.rgb * op * emGain;
+  if (oledIntensity > 0.001 && oledPitch > 0.1) {
+    let surfDim = vec2<f32>(u.q0.x * 2.0, u.q0.y * 2.0);
+    let surfCoord = (inp.uv * surfDim) / oledPitch;
+    let rateX = length(vec2<f32>(duvDx.x, duvDy.x)) * surfDim.x / oledPitch;
+    let rateY = length(vec2<f32>(duvDx.y, duvDy.y)) * surfDim.y / oledPitch;
+    let nyquistFade = 1.0 - smoothstep(0.16, 0.44, max(rateX, rateY));
+    let dofFade = exp(-cocPx * 0.14);
+    let eff = clamp(oledIntensity * dofFade * nyquistFade, 0.0, 1.0);
+    let cell = fract(surfCoord);
+    let rowMask = smoothstep(0.05, 0.16, cell.y) * (1.0 - smoothstep(0.84, 0.95, cell.y));
+    let subR = smoothstep(0.04, 0.12, cell.x) * (1.0 - smoothstep(0.24, 0.32, cell.x));
+    let subG = smoothstep(0.36, 0.44, cell.x) * (1.0 - smoothstep(0.56, 0.64, cell.x));
+    let subB = smoothstep(0.68, 0.76, cell.x) * (1.0 - smoothstep(0.88, 0.96, cell.x));
+    let triad = vec3<f32>(subR, subG, subB) * rowMask;
+    let oledMask = mix(vec3<f32>(1.0), triad * 2.85 + vec3<f32>(0.03), eff);
+    rgbOut = rgbOut * oledMask;
+  }
+  return vec4<f32>(rgbOut, a);
 }
 
 fn linToSrgbQ(c: vec3<f32>) -> vec3<f32> {
@@ -9916,6 +10864,45 @@ var GpuStage3D = class _GpuStage3D {
   toneUniformBuf = null;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   toneBindGroup = null;
+  // Physical Cinema Bokeh pipelines & render targets (active when camera.aperture > 0)
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  cocPipeline = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  bokehDilateHPipeline = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  bokehDilateVPipeline = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  bokehGatherPipeline = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  bokehPostPipeline = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  bokehUniformBuf = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  cocTex = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  cocView = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  cocDilateHTex = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  cocDilateHView = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  cocDilateVTex = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  cocDilateVView = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  bokehOutTex = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  bokehOutView = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  bokehDilateHBindGroup = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  bokehDilateVBindGroup = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  bokehGatherBindGroup = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  bokehPostBindGroup = null;
+  bokehW = 0;
+  bokehH = 0;
   // Epic 3 Look post-process pipelines, uniform buffers, and bindGroups
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   lookPipelines = {};
@@ -10128,12 +11115,72 @@ var GpuStage3D = class _GpuStage3D {
       size: 16,
       usage: BUF_UNIFORM | BUF_COPY_DST
     });
+    const cocMod = dev.createShaderModule({ code: STAGE3D_COC_WGSL });
+    this.cocPipeline = dev.createRenderPipeline({
+      layout: "auto",
+      vertex: { module: cocMod, entryPoint: "vs_coc" },
+      fragment: {
+        module: cocMod,
+        entryPoint: "fs_coc",
+        // Direct overwrite (no alpha blend!) so surface signedCoC & viewDepth never mix with void clear depth
+        targets: [{ format: this.stageFormat }]
+      },
+      primitive: { topology: "triangle-list", cullMode: "none" }
+    });
+    const dilateMod = dev.createShaderModule({ code: BOKEH_DILATE_WGSL });
+    this.bokehDilateHPipeline = dev.createRenderPipeline({
+      layout: "auto",
+      vertex: { module: dilateMod, entryPoint: "vs_post" },
+      fragment: {
+        module: dilateMod,
+        entryPoint: "fs_dilate_h",
+        targets: [{ format: this.stageFormat }]
+      },
+      primitive: { topology: "triangle-list" }
+    });
+    this.bokehDilateVPipeline = dev.createRenderPipeline({
+      layout: "auto",
+      vertex: { module: dilateMod, entryPoint: "vs_post" },
+      fragment: {
+        module: dilateMod,
+        entryPoint: "fs_dilate_v",
+        targets: [{ format: this.stageFormat }]
+      },
+      primitive: { topology: "triangle-list" }
+    });
+    const bokehMod = dev.createShaderModule({ code: PHYSICAL_BOKEH_WGSL });
+    this.bokehGatherPipeline = dev.createRenderPipeline({
+      layout: "auto",
+      vertex: { module: bokehMod, entryPoint: "vs_post" },
+      fragment: {
+        module: bokehMod,
+        entryPoint: "fs_bokeh",
+        targets: [{ format: this.stageFormat }]
+      },
+      primitive: { topology: "triangle-list" }
+    });
+    const bokehPostMod = dev.createShaderModule({ code: BOKEH_POST_WGSL });
+    this.bokehPostPipeline = dev.createRenderPipeline({
+      layout: "auto",
+      vertex: { module: bokehPostMod, entryPoint: "vs_post" },
+      fragment: {
+        module: bokehPostMod,
+        entryPoint: "fs_bokeh_post",
+        targets: [{ format: this.stageFormat }]
+      },
+      primitive: { topology: "triangle-list" }
+    });
+    this.bokehUniformBuf = dev.createBuffer({
+      size: 64,
+      usage: BUF_UNIFORM | BUF_COPY_DST
+    });
     const lookSpecs = [
       { kind: "spatialGlass", code: SPATIAL_GLASS_POST_WGSL, entry: "fs_spatial_glass", uniformBytes: 64 },
       { kind: "dither", code: DITHER_POST_WGSL, entry: "fs_dither", uniformBytes: 112 },
       { kind: "ascii", code: ASCII_POST_WGSL, entry: "fs_ascii", uniformBytes: 64 },
       { kind: "halftone", code: HALFTONE_POST_WGSL, entry: "fs_halftone", uniformBytes: 64 },
-      { kind: "pixel", code: PIXEL_POST_WGSL, entry: "fs_pixel", uniformBytes: 64 }
+      { kind: "pixel", code: PIXEL_POST_WGSL, entry: "fs_pixel", uniformBytes: 64 },
+      { kind: "macroScreen", code: MACRO_SCREEN_POST_WGSL, entry: "fs_macro_screen", uniformBytes: 80 }
     ];
     for (const spec of lookSpecs) {
       const mod = dev.createShaderModule({ code: spec.code });
@@ -10160,7 +11207,7 @@ var GpuStage3D = class _GpuStage3D {
     this.hdrTex = this.device.createTexture({
       size: [w, h, 1],
       format: this.stageFormat,
-      usage: TEX_RENDER_ATTACHMENT | TEX_TEXTURE_BINDING | TEX_COPY_SRC
+      usage: TEX_RENDER_ATTACHMENT | TEX_TEXTURE_BINDING | TEX_COPY_SRC | TEX_COPY_DST
     });
     this.hdrView = this.hdrTex.createView();
     this.hdrW = w;
@@ -10172,6 +11219,8 @@ var GpuStage3D = class _GpuStage3D {
       this.refractW = 0;
       this.refractH = 0;
     }
+    this.bokehW = 0;
+    this.bokehH = 0;
     this.toneBindGroup = this.device.createBindGroup({
       layout: this.tonePipeline.getBindGroupLayout(0),
       entries: [
@@ -10203,6 +11252,77 @@ var GpuStage3D = class _GpuStage3D {
     this.refractView = this.refractTex.createView();
     this.refractW = w;
     this.refractH = h;
+  }
+  ensureBokehTargets(w, h) {
+    if (!this.device || this.bokehW === w && this.bokehH === h && this.cocTex && this.bokehOutTex) {
+      return;
+    }
+    this.cocTex?.destroy?.();
+    this.cocDilateHTex?.destroy?.();
+    this.cocDilateVTex?.destroy?.();
+    this.bokehOutTex?.destroy?.();
+    this.cocTex = this.device.createTexture({
+      size: [w, h, 1],
+      format: this.stageFormat,
+      usage: TEX_RENDER_ATTACHMENT | TEX_TEXTURE_BINDING
+    });
+    this.cocView = this.cocTex.createView();
+    this.cocDilateHTex = this.device.createTexture({
+      size: [w, h, 1],
+      format: this.stageFormat,
+      usage: TEX_RENDER_ATTACHMENT | TEX_TEXTURE_BINDING
+    });
+    this.cocDilateHView = this.cocDilateHTex.createView();
+    this.cocDilateVTex = this.device.createTexture({
+      size: [w, h, 1],
+      format: this.stageFormat,
+      usage: TEX_RENDER_ATTACHMENT | TEX_TEXTURE_BINDING
+    });
+    this.cocDilateVView = this.cocDilateVTex.createView();
+    this.bokehOutTex = this.device.createTexture({
+      size: [w, h, 1],
+      format: this.stageFormat,
+      usage: TEX_RENDER_ATTACHMENT | TEX_TEXTURE_BINDING | TEX_COPY_SRC
+    });
+    this.bokehOutView = this.bokehOutTex.createView();
+    this.bokehDilateHBindGroup = this.device.createBindGroup({
+      layout: this.bokehDilateHPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: this.sampler },
+        { binding: 1, resource: this.cocView },
+        { binding: 2, resource: { buffer: this.bokehUniformBuf } }
+      ]
+    });
+    this.bokehDilateVBindGroup = this.device.createBindGroup({
+      layout: this.bokehDilateVPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: this.sampler },
+        { binding: 1, resource: this.cocDilateHView },
+        { binding: 2, resource: { buffer: this.bokehUniformBuf } }
+      ]
+    });
+    this.bokehGatherBindGroup = this.device.createBindGroup({
+      layout: this.bokehGatherPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: this.sampler },
+        { binding: 1, resource: this.hdrView },
+        { binding: 2, resource: this.cocView },
+        { binding: 3, resource: this.cocDilateVView },
+        { binding: 4, resource: { buffer: this.bokehUniformBuf } }
+      ]
+    });
+    this.bokehPostBindGroup = this.device.createBindGroup({
+      layout: this.bokehPostPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: this.sampler },
+        { binding: 1, resource: this.bokehOutView },
+        { binding: 2, resource: this.cocView },
+        { binding: 3, resource: this.cocDilateVView },
+        { binding: 4, resource: { buffer: this.bokehUniformBuf } }
+      ]
+    });
+    this.bokehW = w;
+    this.bokehH = h;
   }
   resize(width, height, dpr = this.dpr) {
     this.width = Math.max(2, Math.round(width));
@@ -10495,6 +11615,90 @@ var GpuStage3D = class _GpuStage3D {
       stagePass.draw(6);
     }
     stagePass.end();
+    if (aperture > 1e-3 && this.cocPipeline && this.bokehGatherPipeline) {
+      this.ensureBokehTargets(targetW, targetH);
+      const bokehBuf = packBokehUniforms(stage.camera.bokeh, targetW, targetH, frameIndex);
+      dev.queue.writeBuffer(this.bokehUniformBuf, 0, bokehBuf);
+      const cocPass = encoder.beginRenderPass({
+        colorAttachments: [
+          {
+            view: this.cocView,
+            // Clear depth to 16000 (strictly finite in FP16 <= 65504, avoiding 0*Inf = NaN during blend)
+            clearValue: { r: 0, g: 16e3, b: 0, a: 0 },
+            loadOp: "clear",
+            storeOp: "store"
+          }
+        ]
+      });
+      cocPass.setPipeline(this.cocPipeline);
+      for (const item of stageItems) {
+        if (item.node instanceof LightRibbon3D || item.node instanceof DitherWaveCard || item.node instanceof LiquidGlass3D) {
+          continue;
+        }
+        const cache = this.gpuCache.get(item.node.id);
+        if (!cache?.cocBindGroup)
+          continue;
+        cocPass.setBindGroup(0, cache.cocBindGroup);
+        cocPass.draw(6);
+      }
+      cocPass.end();
+      const dilateHPass = encoder.beginRenderPass({
+        colorAttachments: [
+          {
+            view: this.cocDilateHView,
+            clearValue: { r: 0, g: 0, b: 16e3, a: 1 },
+            loadOp: "clear",
+            storeOp: "store"
+          }
+        ]
+      });
+      dilateHPass.setPipeline(this.bokehDilateHPipeline);
+      dilateHPass.setBindGroup(0, this.bokehDilateHBindGroup);
+      dilateHPass.draw(3);
+      dilateHPass.end();
+      const dilateVPass = encoder.beginRenderPass({
+        colorAttachments: [
+          {
+            view: this.cocDilateVView,
+            clearValue: { r: 0, g: 0, b: 16e3, a: 1 },
+            loadOp: "clear",
+            storeOp: "store"
+          }
+        ]
+      });
+      dilateVPass.setPipeline(this.bokehDilateVPipeline);
+      dilateVPass.setBindGroup(0, this.bokehDilateVBindGroup);
+      dilateVPass.draw(3);
+      dilateVPass.end();
+      const bokehPass = encoder.beginRenderPass({
+        colorAttachments: [
+          {
+            view: this.bokehOutView,
+            clearValue: { r: 0, g: 0, b: 0, a: 1 },
+            loadOp: "clear",
+            storeOp: "store"
+          }
+        ]
+      });
+      bokehPass.setPipeline(this.bokehGatherPipeline);
+      bokehPass.setBindGroup(0, this.bokehGatherBindGroup);
+      bokehPass.draw(3);
+      bokehPass.end();
+      const bokehPostPass = encoder.beginRenderPass({
+        colorAttachments: [
+          {
+            view: this.hdrView,
+            clearValue: { r: 0, g: 0, b: 0, a: 1 },
+            loadOp: "clear",
+            storeOp: "store"
+          }
+        ]
+      });
+      bokehPostPass.setPipeline(this.bokehPostPipeline);
+      bokehPostPass.setBindGroup(0, this.bokehPostBindGroup);
+      bokehPostPass.draw(3);
+      bokehPostPass.end();
+    }
     const swapView = this.gpuCtx.getCurrentTexture().createView();
     const outPass = encoder.beginRenderPass({
       colorAttachments: [
@@ -10531,6 +11735,11 @@ var GpuStage3D = class _GpuStage3D {
       dev.queue.writeBuffer(this.lookUniformBufs.pixel, 0, uBuf);
       outPass.setPipeline(this.lookPipelines.pixel);
       outPass.setBindGroup(0, this.lookBindGroups.pixel);
+    } else if (look instanceof MacroScreenLook && lookMix > 1e-3) {
+      const uBuf = packMacroScreenUniforms(look, this.canvas.width, this.canvas.height, t, frameIndex, this.toneMap);
+      dev.queue.writeBuffer(this.lookUniformBufs.macroScreen, 0, uBuf);
+      outPass.setPipeline(this.lookPipelines.macroScreen);
+      outPass.setBindGroup(0, this.lookBindGroups.macroScreen);
     } else {
       const toneMode = this.toneMap === "agx" ? 1 : this.toneMap === "aces" ? 2 : 0;
       dev.queue.writeBuffer(this.toneUniformBuf, 0, new Float32Array([toneMode, frameIndex, 0, 0]));
@@ -10576,6 +11785,8 @@ var GpuStage3D = class _GpuStage3D {
     uData[59] = cache.texH;
     uData[60] = Math.max(0.1, near);
     uData[61] = velScale;
+    uData[62] = item.node.oled?.enabled ? clamp(item.node.oled.intensity ?? 0.78, 0, 1) : 0;
+    uData[63] = item.node.oled?.enabled ? Math.max(0.5, item.node.oled.pitch ?? 3) : 0;
     this.device.queue.writeBuffer(cache.uniformBuf, 0, uData);
   }
   ensureNodeGpuTexture(item, t) {
@@ -10661,6 +11872,15 @@ var GpuStage3D = class _GpuStage3D {
           { binding: 2, resource: { buffer: uniformBuf } }
         ]
       });
+      const cocBindGroup = dev.createBindGroup({
+        layout: this.cocPipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: this.sampler },
+          { binding: 1, resource: mipView },
+          { binding: 2, resource: { buffer: uniformBuf } },
+          { binding: 3, resource: { buffer: this.bokehUniformBuf } }
+        ]
+      });
       cache = {
         hash: effectiveHash,
         texW,
@@ -10671,6 +11891,7 @@ var GpuStage3D = class _GpuStage3D {
         uniformBuf,
         quadBindGroup,
         swapQuadBindGroup,
+        cocBindGroup,
         glassUniformBuf: cache?.glassUniformBuf
       };
       this.gpuCache.set(node.id, cache);
@@ -11053,6 +12274,21 @@ var GpuStage3D = class _GpuStage3D {
     this.refractView = null;
     this.refractW = 0;
     this.refractH = 0;
+    this.cocTex?.destroy?.();
+    this.cocDilateHTex?.destroy?.();
+    this.cocDilateVTex?.destroy?.();
+    this.bokehOutTex?.destroy?.();
+    this.bokehUniformBuf?.destroy?.();
+    this.cocTex = null;
+    this.cocView = null;
+    this.cocDilateHTex = null;
+    this.cocDilateHView = null;
+    this.cocDilateVTex = null;
+    this.cocDilateVView = null;
+    this.bokehOutTex = null;
+    this.bokehOutView = null;
+    this.bokehW = 0;
+    this.bokehH = 0;
     this.floorUniformBuf?.destroy?.();
     this.toneUniformBuf?.destroy?.();
     for (const buf of Object.values(this.lookUniformBufs)) {
@@ -12695,6 +13931,7 @@ __export(blocks_exports, {
   LetterPortal: () => LetterPortal,
   LightRibbon3D: () => LightRibbon3D,
   LiquidGlass3D: () => LiquidGlass3D,
+  MacroCursor: () => MacroCursor,
   MetricCounter: () => MetricCounter,
   PAPER_DISPLAY_FONT_STACK: () => PAPER_DISPLAY_FONT_STACK,
   PAPER_HAND_FONT_STACK: () => PAPER_HAND_FONT_STACK,
@@ -15370,6 +16607,106 @@ var PaperCaption = class extends Node3D {
       ctx.fillStyle = this.color;
       ctx.fillText(this.text, baseX, baseY);
     }
+    ctx.restore();
+  }
+};
+
+// dist/blocks/macroCursor.js
+var MacroCursor = class extends Node3D {
+  type = "macroCursor";
+  fillOpacity;
+  pressed;
+  fillColor;
+  strokeColor;
+  glowColor;
+  strokeWidth;
+  constructor(opts = {}) {
+    const useOled = opts.oledMatrix ?? true;
+    super({
+      ...opts,
+      width: opts.width ?? 360,
+      height: opts.height ?? 360,
+      emissive: opts.emissive ?? 0.35,
+      bloomBoost: opts.bloomBoost ?? 0.45,
+      renderOrder: opts.renderOrder ?? 90,
+      castShadow: opts.castShadow ?? false,
+      dpr: opts.dpr ?? 2,
+      oled: opts.oled ?? (useOled ? {
+        enabled: true,
+        intensity: opts.oledIntensity ?? 0.92,
+        pitch: opts.oledPitch ?? 5.2
+      } : void 0)
+    });
+    this.fillColor = opts.fillColor ?? "#F1F5FF";
+    this.strokeColor = opts.strokeColor ?? "#DCEAFF";
+    this.glowColor = opts.glowColor ?? "#60A5FA";
+    this.strokeWidth = opts.strokeWidth ?? 10;
+    this.fillOpacity = new Prop(clamp(opts.fillOpacity ?? 0.22, 0, 1), "number");
+    this.pressed = new Prop(0, "number");
+  }
+  /** Crisp tactile press-and-release scale dip (`1 -> 0.84 -> 1`). */
+  clickDip(opts = {}) {
+    const press = opts.pressDuration ?? 0.08;
+    const release = opts.releaseDuration ?? 0.16;
+    const delay = Math.max(0, opts.delay ?? 0);
+    const steps = [];
+    if (delay > 0) {
+      steps.push({ kind: "wait", duration: delay });
+    }
+    steps.push(this.pressed.to(1, { duration: press, ease: "easeOutCubic" }));
+    steps.push(this.pressed.to(0, { duration: release, ease: spring.snappy }));
+    return createChainAction(steps);
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  getProps() {
+    return [...super.getProps(), this.fillOpacity, this.pressed];
+  }
+  getDirtyHash(t) {
+    const w = Math.round(this.width.at(t));
+    const h = Math.round(this.height.at(t));
+    const fill = Math.round(clamp(this.fillOpacity.at(t), 0, 1) * 100);
+    const press = Math.round(clamp(this.pressed.at(t), 0, 1) * 100);
+    return `macroCursor:${w}x${h}:${fill}:${press}:${this.fillColor}:${this.strokeColor}:${this.glowColor}:${this.strokeWidth}`;
+  }
+  renderSurface(ctx, w, h, t) {
+    const fillOp = clamp(this.fillOpacity.at(t), 0, 1);
+    const press = clamp(this.pressed.at(t), 0, 1);
+    const s = Math.min(w, h) / 360 * (1 - press * 0.12);
+    ctx.save();
+    ctx.translate(w * 0.5, h * 0.5);
+    ctx.scale(s, s);
+    const buildPath = () => {
+      ctx.beginPath();
+      ctx.moveTo(-76, -118);
+      ctx.lineTo(-10, 114);
+      ctx.lineTo(32, 34);
+      ctx.lineTo(116, -2);
+      ctx.closePath();
+    };
+    buildPath();
+    const grad = ctx.createLinearGradient(-76, -118, 100, 90);
+    grad.addColorStop(0, `rgba(241, 245, 255, ${0.14 + fillOp * 0.86})`);
+    grad.addColorStop(0.55, `rgba(219, 234, 254, ${0.1 + fillOp * 0.84})`);
+    grad.addColorStop(1, `rgba(147, 197, 253, ${0.22 + fillOp * 0.72})`);
+    ctx.fillStyle = grad;
+    ctx.fill();
+    ctx.save();
+    buildPath();
+    ctx.strokeStyle = this.glowColor;
+    ctx.lineWidth = this.strokeWidth * 2.1;
+    ctx.lineJoin = "round";
+    ctx.shadowColor = this.glowColor;
+    ctx.shadowBlur = 24;
+    ctx.globalAlpha = 0.58;
+    ctx.stroke();
+    ctx.restore();
+    buildPath();
+    ctx.strokeStyle = this.strokeColor;
+    ctx.lineWidth = this.strokeWidth;
+    ctx.lineJoin = "round";
+    ctx.shadowColor = this.strokeColor;
+    ctx.shadowBlur = 10;
+    ctx.stroke();
     ctx.restore();
   }
 };
@@ -58057,6 +59394,8 @@ export {
   ASCII_POST_WGSL,
   AsciiLook,
   AudioOrb3D,
+  BOKEH_DILATE_WGSL,
+  BOKEH_POST_WGSL,
   BOKEH_SHAPE_INDEX,
   BeatGrid,
   COLOR_GRADE_INDEX,
@@ -58066,6 +59405,7 @@ export {
   CommandPalette3D,
   Cursor3D,
   DEFAULT_AUDIO_ORB_PALETTE,
+  DEFAULT_CAMERA_BOKEH,
   DITHER_MODE_INDEX,
   DITHER_PALETTES,
   DITHER_POST_WGSL,
@@ -58100,7 +59440,10 @@ export {
   LetterPortal,
   LightRibbon3D,
   LiquidGlass3D,
+  MACRO_SCREEN_POST_WGSL,
   MAX_GPU_LIGHT_LOBES,
+  MacroCursor,
+  MacroScreenLook,
   MetricCounter,
   MotionCompositor,
   Node3D,
@@ -58108,6 +59451,7 @@ export {
   PAPER_HAND_FONT_STACK,
   PAPER_STICKMAN_POSES,
   PAPER_SURFACE_PALETTES,
+  PHYSICAL_BOKEH_WGSL,
   PIXEL_PALETTES,
   PIXEL_PALETTE_INDEX,
   PIXEL_PALETTE_PRESET_INDEX,
@@ -58121,6 +59465,7 @@ export {
   Prop,
   SPATIAL_GLASS_POST_WGSL,
   SPRING_PRESETS,
+  STAGE3D_COC_WGSL,
   Soundtrack,
   SpatialGlassLook,
   SpecScrollWall,
@@ -58143,6 +59488,7 @@ export {
   compileAct,
   compileLiveSceneTs,
   computeHtmlPeakDpr,
+  computeThinLensSignedCoC,
   countLeadingGpuLightingLayers,
   createAllAction,
   createAtAction,
@@ -58186,6 +59532,7 @@ export {
   lerpColorOKLab,
   linearChannelToSrgb,
   loadSoundtrack,
+  macroScreenLook,
   mapLuminancePalette,
   mat4FromTRS,
   mat4Identity,
@@ -58199,11 +59546,13 @@ export {
   mulberry32,
   needsGpuLayerPass,
   packAsciiUniforms,
+  packBokehUniforms,
   packDitherUniforms,
   packDitherWaveUniforms,
   packHalftoneUniforms,
   packLightRibbonUniforms,
   packLiquidGlassUniforms,
+  packMacroScreenUniforms,
   packPixelUniforms,
   packSpatialGlassUniforms,
   paperNoise01,
@@ -58219,6 +59568,7 @@ export {
   renderContactSheetPng,
   renderLayerLocalToCanvas,
   renderScene2D,
+  resolveCameraBokeh,
   resolveDitherWaveOrigin,
   resolveDitherWavePalette,
   resolveDitherWavePhase,

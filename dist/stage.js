@@ -235,6 +235,7 @@ export class Node3D {
     scale;
     stylize;
     glass;
+    oled;
     renderOrder;
     castShadow;
     dpr;
@@ -267,6 +268,7 @@ export class Node3D {
         this.scale = createScaleProxy(this.scaleX, this.scaleY, this.scaleZ);
         this.stylize = opts.stylize ?? true;
         this.glass = opts.glass;
+        this.oled = opts.oled;
         this.renderOrder = opts.renderOrder ?? 0;
         this.castShadow = opts.castShadow ?? false;
         this.dpr = opts.dpr ?? 2;
@@ -396,6 +398,14 @@ export class Stage {
     }
     get currentTime() {
         return this._currentTime;
+    }
+    /** Resizes the stage logical dimensions (e.g. `stage.setSize(1080, 1920)` for 9:16 vertical). */
+    setSize(width, height) {
+        if (Number.isFinite(width) && width > 0)
+            this.width = Math.round(width);
+        if (Number.isFinite(height) && height > 0)
+            this.height = Math.round(height);
+        return this;
     }
     add(...nodes) {
         this.root.add(...nodes);

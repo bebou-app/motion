@@ -10,10 +10,13 @@ import {
   evaluateDitherThreshold,
   HALFTONE_POST_WGSL,
   halftoneLook,
+  MACRO_SCREEN_POST_WGSL,
+  macroScreenLook,
   mapLuminancePalette,
   packAsciiUniforms,
   packDitherUniforms,
   packHalftoneUniforms,
+  packMacroScreenUniforms,
   packPixelUniforms,
   packSpatialGlassUniforms,
   PIXEL_PALETTES,
@@ -240,6 +243,7 @@ describe('Bebou Motion v2 Looks (M3.1–M3.3)', () => {
         packAsciiUniforms(asciiLook({ colorMode: 'source' }), 1920, 1080, 0.5, 30),
         packHalftoneUniforms(halftoneLook({ angle: 45 }), 1920, 1080, 0.5, 30),
         packPixelUniforms(pixelLook({ palette: 'amberP3', crt: true }), 1920, 1080, 0.5, 30),
+        packMacroScreenUniforms(macroScreenLook({ glitch: 0.85, ambientTear: 0.2 }), 1920, 1080, 1.5, 90, 'agx'),
       ];
 
       for (const buf of buffers) {
@@ -260,6 +264,7 @@ describe('Bebou Motion v2 Looks (M3.1–M3.3)', () => {
       ['ASCII_POST_WGSL', ASCII_POST_WGSL],
       ['HALFTONE_POST_WGSL', HALFTONE_POST_WGSL],
       ['PIXEL_POST_WGSL', PIXEL_POST_WGSL],
+      ['MACRO_SCREEN_POST_WGSL', MACRO_SCREEN_POST_WGSL],
     ];
 
     it('uses only uniform textureSampleLevel (never textureSample) and valid entry points', () => {
@@ -307,6 +312,30 @@ describe('Bebou Motion v2 Looks (M3.1–M3.3)', () => {
       stage.seek(2);
       expect(look.mix.value).toBeCloseTo(0, 5);
       expect(look.cellSize.value).toBeCloseTo(12, 5);
+    });
+
+    it('animates MacroScreenLook.pulseGlitch() cleanly and exposes MacroCursor oled defaults', async () => {
+      const { MacroCursor } = await import('../src/blocks/macroCursor.js');
+      const stage = new Stage({ duration: 4 });
+      const macro = macroScreenLook({ glitch: 0, ambientTear: 0.14 });
+      stage.look = macro;
+      const cursor = new MacroCursor({ id: 'intro-cursor' });
+      stage.add(cursor);
+
+      expect(macro.kind).toBe('macroScreen');
+      expect(macro.getProps().length).toBe(12);
+      expect(cursor.oled?.enabled).toBe(true);
+      expect(cursor.fillOpacity.value).toBeCloseTo(0.22);
+
+      stage.act(({ at }) => {
+        at(1.0, macro.pulseGlitch({ peak: 1.0, attack: 0.1, hold: 0.05, decay: 0.25 }));
+        at(0.5, cursor.clickDip());
+      });
+
+      expect(macro.glitch.at(0.95)).toBeCloseTo(0, 4);
+      expect(macro.glitch.at(1.12)).toBeCloseTo(1.0, 3);
+      expect(macro.glitch.at(1.42)).toBeCloseTo(0, 2);
+      expect(cursor.pressed.at(0.58)).toBeGreaterThan(0.5);
     });
   });
 });

@@ -1,6 +1,6 @@
 import { createBeatGrid, type BeatGrid, type BeatGridOptions } from './beats.js';
 import { Camera3D } from './camera3d.js';
-import type { BaseStageLook, NodeGlassOptions } from './looks/types.js';
+import type { BaseStageLook, NodeGlassOptions, NodeOledOptions } from './looks/types.js';
 import {
   compileAct,
   createAllAction,
@@ -326,6 +326,8 @@ export interface Node3DOptions {
   stylize?: boolean;
   /** Optional physical glass material config for spatialGlassLook */
   glass?: NodeGlassOptions;
+  /** Optional perspective-locked 3D OLED RGB subpixel phosphor matrix (attenuates with DoF bokeh) */
+  oled?: NodeOledOptions;
   width?: number;
   height?: number;
   /** Explicit painter-order bias (default 0; higher renders on top, e.g. Cursor3D = 100) */
@@ -365,6 +367,7 @@ export class Node3D {
 
   public stylize: boolean;
   public glass?: NodeGlassOptions;
+  public oled?: NodeOledOptions;
   public renderOrder: number;
   public castShadow: boolean;
   public dpr: number;
@@ -402,6 +405,7 @@ export class Node3D {
 
     this.stylize = opts.stylize ?? true;
     this.glass = opts.glass;
+    this.oled = opts.oled;
     this.renderOrder = opts.renderOrder ?? 0;
     this.castShadow = opts.castShadow ?? false;
     this.dpr = opts.dpr ?? 2;

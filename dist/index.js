@@ -5,6 +5,7 @@ export * from './soundtrack.js';
 export * from './reactive.js';
 export * from './beats.js';
 export * from './stage.js';
+export * from './bokeh.js';
 export * from './camera3d.js';
 export * from './gpuStage3d.js';
 export * from './looks/index.js';

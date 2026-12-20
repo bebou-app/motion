@@ -1,3 +1,4 @@
+import { type CameraBokehOptions, type ResolvedCameraBokeh } from './bokeh.js';
 import { Prop, type Action, type TweenOptions, type Vec3 } from './reactive.js';
 import { Node3D, type Mat4, type Vec3PropProxy } from './stage.js';
 export interface CameraFlyToTarget {
@@ -74,6 +75,8 @@ export declare class Camera3D {
     up: [number, number, number];
     near: number;
     far: number;
+    /** Physical cinema-lens bokeh optics config (active whenever `aperture > 0`). */
+    bokeh: ResolvedCameraBokeh;
     private focusTarget;
     private shakeSpec;
     constructor();
@@ -90,6 +93,8 @@ export declare class Camera3D {
      * Dives through a foreground `portalNode` along its world `-Z` normal and settles in front of `nextTarget`.
      */
     flyThrough(portalNode: Node3D, nextTarget: Node3D | Vec3, opts?: FlyThroughOptions): Action;
+    /** Configures physical cinema-lens bokeh optics (polygonal iris blades, anamorphic oval squeeze, cat's-eye, rim, HDR highlight gain, LoCA). */
+    setBokeh(opts: CameraBokehOptions): this;
     /** Automatically tracks `focusDistance` to a static point or moving `Node3D` (pass `null` to disable). */
     focusOn(nodeOrPoint: Node3D | Vec3 | null): this;
     /** Evaluates effective optical focus distance along camera forward axis at time `t`. */
