@@ -5,6 +5,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), using s
 
 ## [Unreleased]
 
+### Added & Fixed (Restored Live Web Studio + 60 FPS Mobile WebGPU)
+- **Dual-target repository (`crates/` Rust native Metal + `src/`/`web/` TypeScript WebGPU Studio)**: restored `src/`, `web/`, `test/`, `cli/`, `examples/*.ts`, and `.github/workflows/deploy.yml` alongside the pure-Rust native Metal workspace so `motion.bebou.app` stays continuously tested and deployed on Cloudflare Workers.
+- **Mobile 60 FPS WebGPU Optimizations (`src/embed.ts`, `src/gpuStage3d.ts`, `src/blocks/liquidGlass3d.ts`)**:
+  - Added display-fitted backing resolution (`computeDisplayFittedScale`) so compact mobile viewports render at `480–960px` wide (capped `1.5×` DPR) instead of oversampled `2560×1440` HDR buffers, plus live Dynamic Resolution Scaling (DRS) during playback (`1.0 → 0.85 → 0.72 → 0.65`, floor `420px`) while keeping deterministic `exportStageToMp4()` at full target resolution.
+  - Added hardware scissor rects (`computeGlassScissorRect`) and off-screen culling for `LiquidGlass3D` slabs plus non-overlapping `refractTex` batching (`rectsOverlap`), cutting 4-up glass grids from 4 render-pass flushes and 4 full-frame VRAM copies down to 1.
+  - Added a mobile shader fast path in `LIQUID_GLASS_3D_WGSL` (`400` B / `100`-float uniforms with `quality.x = mobileTier`): `24/14` raymarch steps (vs `40/24`), max `2` internal TIR bounces, 3-band white-preserving RGB dispersion, 8-tap frost blur, and `pathtrace` max `3` samples.
+  - Capped mobile texture DPR (`1.5×`) and `maxTextureDim` (`1536px`), kept `AsciiLook`/`DitherLook`/`HalftoneLook` cell sizes resolution-invariant, skipped empty 5-pass Bokeh work, added touch `pointerdown`/`pointerup`/`pointercancel` tilt, throttled Studio React UI updates to `100ms`, and displayed live backing resolution in the `?fps=1` HUD.
+- **Updated Studio & Docs (`motion.bebou.app`)**: added the `Cinematic Bokeh 3D` template (`13` live templates total), `Macro OLED` (`macroScreenLook`) Look override, and updated `/docs/shaders` & `/docs/reference` for all 6 Looks, 10 curated `LiquidGlass3D` materials + `opticsMode`, `BokehField3D`, `TelemetryConsole3D`, `MacroCursor`, and mobile scaling.
+
 ### Changed (Pure Rust Native Metal Rewrite — `rewrite` branch)
 - **Complete pure-Rust library (`crates/bebou-motion`) and standalone spec-as-code CLI (`crates/bebou-motion-cli`), abandoning web/browser/DOM/Node.js completely**:
   - **Ergonomic Rust DSL (`bebou_motion::prelude::*`)**: typed timing (`3.9.s().in_out_sine()`, `250.ms()`, `Spring::snappy()`, `stage.beats(128.0)`), reactive `Prop<T>` with Ottosson OKLab color interpolation and dual deterministic/live springs, scoped `stage.act(|a| { ... })` two-pass timeline compiler, and native Flexbox UI (`ui::col`, `ui::row`, `ui::rich_line`, `ui::svg`, `bg_radial_auras`) powered by `taffy` + `tiny-skia` + `cosmic-text` + `resvg`.

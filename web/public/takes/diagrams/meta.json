@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "app": "diagrams",
+  "url": "https://diagrams.bebou.app",
+  "width": 1088,
+  "height": 576,
+  "dpr": 1,
+  "fps": 60,
+  "duration": 6.5,
+  "keyframes": {
+    "topo-swiss": "keyframes/topo-swiss.png",
+    "topo-sketch": "keyframes/topo-sketch.png"
+  },
+  "clips": {
+    "topo-drag": "clips/topo-drag.mp4"
+  },
+  "events": [
+    {
+      "t": 2.9,
+      "type": "dragStart",
+      "x": 566,
+      "y": 254,
+      "label": "Drag Stream Worker"
+    },
+    {
+      "t": 4.5,
+      "type": "dragEnd",
+      "x": 701,
+      "y": 176,
+      "label": "Live 90° re-route"
+    }
+  ]
+}

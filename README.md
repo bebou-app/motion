@@ -1,6 +1,9 @@
-# bebou-motion (Rust Native Metal Rewrite)
+# bebou-motion
 
-**Programmatic 3D motion graphics in pure Rust.** Write video specs as strongly-typed Rust code, render natively on Apple Metal (`wgpu`) + multi-core CPU (`rayon`), and export hardware-accelerated H.264/HEVC MP4s directly from the CLI — **zero browser, zero DOM, zero WebCodecs, zero Node.js.**
+**Programmatic 3D motion graphics — live in the browser (`motion.bebou.app`) and natively on Apple Metal in pure Rust.**
+
+- **Live WebGPU Studio & TypeScript SDK (`src/`, `web/`)**: write TypeScript scenes with `~1 ms` live hot-swap, `<BebouStage />` zero-video embeds, display-fitted mobile 60 FPS WebGPU scaling (hardware scissor culling, batched refraction copies, mobile raymarch tier, dynamic resolution scaling), all 6 HDR/stylized Looks, and client-side WebCodecs MP4 export at **[motion.bebou.app](https://motion.bebou.app)**.
+- **Native Rust Apple Metal Engine & CLI (`crates/`)**: strongly-typed Rust scene DSL (`bebou_motion::prelude::*`), `wgpu 24` Metal Shading Language, `var<workgroup>` Compute-Shader Multi-Scale Cinema Bokeh, `rayon` Flexbox UI (`taffy` + `tiny-skia` + `cosmic-text` + `resvg`), and zero-copy Apple VideoToolbox H.264/HEVC MP4 export — zero browser, zero DOM, zero Node.js.
 
 ## Highlights
 
@@ -83,11 +86,23 @@ Measured head-to-head on the exact same Apple M4 Mac comparing the legacy TypeSc
 | `render` `showcase_glass_materials` (19.35s, 1161f) | 81.09 s (14.5 fps) | **30.55 s (39.2 fps)** | **2.65×** | **96.10%** (Color 99.15%) |
 | `render` `semver_is_dead_macro` (34.0s, 2040f + AAC) | 94.21 s (22.4 fps) | **40.54 s (51.8 fps)** | **2.32×** | **88.85%** (Color 98.41%) |
 
+## Web Studio & TypeScript SDK (`src/`, `web/`)
+
+```bash
+# Typecheck, build dist/, and run all TS tests
+npm ci && npm run ci
+
+# Build & verify motion.bebou.app (Next.js static export on Cloudflare Workers)
+cd web && npm ci && npm run ci
+```
+
 ## Workspace Layout
 
-- `crates/bebou-motion/` — Core Rust library (`math`, `units`, `reactive`, `beats`, `stage`, `camera3d`, `bokeh`, `soundtrack`, `canvas`, `pixel_font`, `ui`, `looks`, `nodes`, `blocks`, `gpu`, `encoder`, `video_io`, `runner`) + 20 WGSL shaders in `shaders/`.
+- `src/` & `test/` — TypeScript WebGPU 3D engine, live compiler (`compileLiveSceneTs`), `<BebouStage />` embed runtime, WebCodecs MP4 exporter, and Vitest suite.
+- `web/` — `motion.bebou.app` Next.js static export Studio (13 live templates, Look overrides, FPS/resolution HUD) and multi-page `/docs`.
+- `crates/bebou-motion/` — Core Rust library (`math`, `units`, `reactive`, `beats`, `stage`, `camera3d`, `bokeh`, `soundtrack`, `canvas`, `pixel_font`, `ui`, `looks`, `nodes`, `blocks`, `gpu`, `encoder`, `video_io`, `runner`) + 25 WGSL shaders in `shaders/`.
 - `crates/bebou-motion-cli/` — Standalone `bebou-motion` spec-as-code CLI binary.
-- `examples/` — 9 full Rust video specs covering every feature, node, block, look, and latest production video.
+- `examples/` — Both Rust (`.rs`) and TypeScript (`.ts`) showcase specs covering every node, block, and look.
 
 ## License
 

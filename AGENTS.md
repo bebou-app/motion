@@ -1,12 +1,15 @@
 # Notes for agents
 
-Open-source native Rust programmatic 3D motion-graphics engine and spec-as-code CLI (`bebou-motion`): pure Rust scene DSL, native Apple Metal (`wgpu 24`) WGSL shaders, 5-pass Analytical Multi-Scale Cinema Bokeh, multi-core `rayon` 2D/Flexbox UI & typography (`tiny-skia` + `cosmic-text` + `taffy` + `resvg`), and hardware VideoToolbox H.264/HEVC MP4 export. Zero browser, zero DOM, zero Node.js.
+Open-source programmatic 3D motion-graphics engine (`bebou-motion`) with two targets in one repo:
+- **Live WebGPU Studio & TypeScript SDK (`src/`, `web/`, `examples/*.ts`)**: powers `https://motion.bebou.app` (live hot-swap editor, `<BebouStage />` embeds, display-fitted mobile 60 FPS WebGPU scaling, and WebCodecs MP4 export).
+- **Native Rust Apple Metal engine & spec-as-code CLI (`crates/`, `examples/*.rs`)**: pure Rust scene DSL, `wgpu 24` Metal WGSL shaders, compute-shader Cinema Bokeh, `rayon` Flexbox UI, and zero-copy VideoToolbox MP4 export.
 
 - English only across all code, docs, tests, scene examples, and commit messages.
 
 ## Check command
 
-- `cargo test --workspace && cargo build --release --workspace --examples`
+- Rust: `cargo test --workspace && cargo build --release --workspace --examples`
+- TypeScript / Web: `npm run ci && (cd web && npm run ci)`
 
 ## Changelog
 
