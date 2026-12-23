@@ -9,14 +9,17 @@ All symbols are exported from `'bebou-motion'`.
 - Properties: `camera: Camera3D`, `background: Prop<string>`, `look?: BaseStageLook`, `pointer: { x, y, active }`, `scroll: Prop<number>`, `duration: number`, `currentTime: number`
 - Methods:
   - `stage.add(...nodes)` / `stage.remove(...nodes)`
+  - `stage.setSize(width, height)` — updates logical canvas dimensions dynamically (e.g. `1080, 1920` for vertical `9:16` Shorts; respected by `mountBebouStage`, `preview --open`, and `render`)
   - `stage.beats(bpm, { offsetSec?, beatsPerBar? })` — creates a deterministic `BeatGrid` (`at(beat)`, `dur(beats)`, `bar(n)`, `range(start, len)`, `on(beat, action)`, `sequence(items)`, `pulse(t, subdivision?)`)
   - `stage.act(({ at, chain, all, stagger, wait }) => ...)` — compiles deterministic timeline choreography
   - `stage.onFrame((t, dt) => ...)` — per-frame interactive hook (returns unsubscribe fn)
   - `stage.soundtrack(source, opts?)` — attaches external `.mp3`/`.wav` audio; returns `SoundtrackHandle` (`rms(t)`, `bass(t)`, `mid(t)`, `high(t)`, `bands(t)`)
+  - `stage.useSoundtrack(handle)` — binds a pre-decoded `SoundtrackHandle` directly to the stage (used by `AudioOrb3D` and offline CLI `--soundtrack` export)
   - `stage.seek(t)` / `stage.stepLive(dt)` / `stage.resetLive()` / `stage.traverse(fn)`
 
 ### `Node3D` & `Group3D`
-- `new Node3D({ id?, x?, y?, z?, rotX?, rotY?, rotZ?, scale?, width?, height?, opacity?, emissive?, blur?, renderOrder?, castShadow?, stylize = true, glass? })`
+- `new Node3D({ id?, x?, y?, z?, rotX?, rotY?, rotZ?, scale?, width?, height?, opacity?, emissive?, blur?, renderOrder?, castShadow?, stylize = true, glass?, oled? })`
+  - `oled?: { enabled, intensity, pitch }` — perspective-locked 3D RGB OLED phosphor subpixel matrix evaluated analytically with Nyquist AA and optical DoF bokeh melt.
 - `Group3D` extends `Node3D` as a spatial transform container (`group.add(...children)`).
 - Every numeric/color property is a reactive `Prop<T>`:
   - Timeline actions: `prop.to(target, { duration?, ease?, delay? })`, `prop.fromTo(from, to, opts?)`
@@ -28,7 +31,8 @@ All symbols are exported from `'bebou-motion'`.
 - Spring presets: `spring.default`, `spring.snappy`, `spring.gentle`, `spring.bouncy`.
 
 ### `Camera3D` (`stage.camera`)
-- Reactive props: `position` (`x, y, z`), `lookAt`, `fov`, `roll`, `focusDistance`, `aperture`, `shutterAngle`.
+- Reactive props: `position` (`x, y, z`), `lookAt`, `fov`, `roll`, `focusDistance`, `aperture`, `bokehCurvature`, `shutterAngle`.
+- `camera.setBokeh({ blades?, bladeCurvature?, rotation?, anamorphic?, catsEye?, rim?, highlightGain?, highlightThreshold?, chromatic?, maxRadius?, scale? })` — configures the 5-pass analytical multi-scale cell-pyramid Cinema Bokeh engine (`0` = smooth circle, `3..12` = polygonal iris blades; `bladeCurvature`: `1.0` circle → `0.06` crisp polygon).
 - `camera.flyTo({ x?, y?, z?, position?, lookAt?, fov?, roll?, focusDistance?, aperture?, shutterAngle? }, opts?)`
 - `camera.orbitAround(nodeOrPoint, { yaw, pitch?, distance?, relative = true, duration?, ease? })`
 - `camera.flyThrough(portalNode, nextTarget, { overshoot = 240, exitDistance = 900, duration?, ease? })`
@@ -50,6 +54,10 @@ All symbols are exported from `'bebou-motion'`.
 | `SpecScrollWall` | Vertical spec-list conveyor with soft edge fade (`lines`, `highlightIndex`, `fontSize`, `progress`). Method: `scroll(opts)`. |
 | `CommandPalette3D` | Linear/Raycast-style 3D `⌘K` spotlight (`query`, `items: Array<{ label, shortcut?, category? }>`, `theme`). Methods: `typeQuery(opts)`, `search(opts)`, `select(index, opts)`. |
 | `MetricCounter` | Crisp rolling KPI / before→after telemetry card (`kicker`, `from`, `to`, `decimals`, `prefix`, `suffix`, `compareFrom`, `label`, `theme`). Method: `count(opts)`. |
+| `BokehField3D` | Depth-stratified 3D HDR luminous bokeh point field (`layout: 'tidal'\|'orbital'\|'afterglow'`, `slices`, `pointsPerSlice`, `zMin`, `zMax`, `emissive`, `speed`, `seed`, `colors?`). |
+| `TelemetryConsole3D` + `createTelemetryCluster` | Out-of-focus 3D dark-room telemetry console HUDs (`preset: 'rust'\|'shader'\|'system'`, `accentColor`, `header`, `lines`, `reticle`, `align`). `createTelemetryCluster(opts)` spawns foreground and background depth parallax clusters returning `{ group, consoles }`. |
+| `MacroCursor` | 3D glowing pointer with perspective-locked OLED subpixel matrix enabled by default, animatable `fillOpacity`, and `clickDip()`. |
+| `PaperBackdrop` / `PaperStickman` / `PaperCard` / `PaperCaption` | Stop-motion paper cut-out primitives with boiling grain, scissor-cut borders, directional elevation shadows, articulated poses/expressions, Polaroid diagram cards, and highlighter captions. Helpers: `posterizeTime`, `boilFrame`, `paperNoise01`, `traceScissorPolygon`, `drawHighlighterStroke`. |
 
 ---
 
@@ -74,6 +82,7 @@ Every Look exposes a reactive `mix: Prop<number>` (`0..1`) for smooth shader-pee
 | Factory | Key options |
 |---|---|
 | `spatialGlassLook(opts?)` | `ior`, `roughness`, `tint`, `rimSpecular`, `bloomIntensity`, `bloomThreshold`, `bloomRadius`, `edgeChromatic`, `anamorphicStreak`, `mix` |
+| `macroScreenLook(opts?)` | `glitch`, `ambientTear`, `glitchRgbSplit`, `bloomIntensity`, `bloomThreshold`, `bloomRadius`, `anamorphicStreak`, `chromaticAberration`, `vignette`, `grain`, `halationTint`, `mix`. Method: `pulseGlitch(opts?)` for horizontal slit-scan RGB tear transitions. |
 | `ditherLook(opts?)` | `mode: 'bayer2'\|'bayer4'\|'bayer8'\|'blueNoise'`, `palette: 'mac1bit'\|'nothingRed'\|'blueprint'\|'paperInk' \| string[]`, `cellSize`, `contrast`, `mix` |
 | `asciiLook(opts?)` | `cellSize`, `edgeThreshold`, `colorMode: 'mono'\|'tinted'\|'source'`, `fgColor`, `bgColor`, `mix` |
 | `halftoneLook(opts?)` | `cellSize`, `angle`, `colorMode: 'duotone'\|'source'`, `fgColor`, `bgColor`, `mix` |
@@ -94,3 +103,9 @@ Every Look exposes a reactive `mix: Prop<number>` (`0..1`) for smooth shader-pee
   - Returns `{ blob, bytes, frames, durationMs, usedWebGPU, soundtrackMuxed }`.
 - **`Soundtrack` / `loadSoundtrack(source, opts?)`**
   - Decodes `.mp3` / `.wav` / `.aac` / `.ogg` (or raw PCM / `AudioBuffer`) into deterministic 1D FFT band envelopes (`rms`, `bass`, `mid`, `high`) at `120 Hz` and sample-accurate `[from, to]` PCM slices for AAC muxing.
+- **CLI Commands (`bebou-motion`)**
+  - `bebou-motion inspect <scene.ts|scene.json> [--frames 9] [--at 0,2,4,6] [--cols 3] [--from <sec>] [--to <sec>] [--width W] [--height H] [--out sheet.png]`
+  - `bebou-motion render <scene.ts|scene.json> [--fps 60|120] [--from <sec>] [--to <sec>] [--resolution 720p|1080p|4k] [--width W] [--height H] [--soundtrack track.mp3] [--out clip.mp4]`
+  - `bebou-motion preview <scene.ts|scene.json> [--port 4410] [--open] [--width W] [--height H]` — serves a live 120 Hz WebGPU preview page with play/pause, timeline scrub, auto portrait/landscape aspect ratio, pointer interactivity, and `<15 ms` hot-swap on file save.
+  - `bebou-motion extract-ref <input.mp4> [--frames 12] [--cols 4] [--threshold 0.18] [--out ref-sheet.png] [--json ref-cuts.json]`
+  - `bebou-motion compare <target.mp4> <candidate.mp4> [--from <sec>] [--to <sec>] [--fps 12] [--sheet diff.png] [--bokeh-sheet bokeh.png] [--json report.json]`

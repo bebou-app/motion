@@ -12,6 +12,16 @@
 - **Zero-copy Apple VideoToolbox + multi-core pipeline**: `rayon` parallel dirty-surface rasterization + dirty-hash GPU texture caching + pure-Rust `.woff2`/`.woff` fonts (`wuff`) + overlapped 3-slot `out_textures` ring blitted directly on Metal into `IOSurface`-backed `CVPixelBuffer`s → `AVAssetWriter` hardware H.264/HEVC VideoToolbox (zero CPU pixel copy, zero Unix pipe; `libx264` fallback on non-macOS) with stream-copy AAC soundtrack muxing and Parseval radix-2 FFT audio reactivity.
 - **Full CLI toolkit (`bebou-motion`)**: `render <spec.rs>`, `inspect <spec.rs>` (sub-second contact sheet PNG), `info <spec.rs>`, `extract-ref <video.mp4>`, `compare <target.mp4> <candidate.mp4>` (3-pillar Appearance + Optics/Bokeh + Animation benchmark), `init <spec.rs>`, and `doctor`.
 
+## Coding-Agent Skill
+
+Install the official skill for Antigravity, Claude Code, Codex, and Cursor:
+
+```bash
+npx skills add bebou-app/motion
+```
+
+The skill ([`skills/bebou-motion/SKILL.md`](skills/bebou-motion/SKILL.md)) documents both **Rust** (native Metal) and **TypeScript** (WebGPU) syntaxes side by side, covering local CLI rendering (`inspect`, `render`, `extract-ref`, `compare`) and real-time web preview (`preview --open` and [motion.bebou.app](https://motion.bebou.app)).
+
 ## Quickstart
 
 ```bash
@@ -92,6 +102,9 @@ Measured head-to-head on the exact same Apple M4 Mac comparing the legacy TypeSc
 # Typecheck, build dist/, and run all TS tests
 npm ci && npm run ci
 
+# Open a live 120 Hz hot-swap WebGPU preview in your browser
+npx bebou-motion preview examples/showcase-cinematic-bokeh.ts --open
+
 # Build & verify motion.bebou.app (Next.js static export on Cloudflare Workers)
 cd web && npm ci && npm run ci
 ```
@@ -100,6 +113,7 @@ cd web && npm ci && npm run ci
 
 - `src/` & `test/` — TypeScript WebGPU 3D engine, live compiler (`compileLiveSceneTs`), `<BebouStage />` embed runtime, WebCodecs MP4 exporter, and Vitest suite.
 - `web/` — `motion.bebou.app` Next.js static export Studio (13 live templates, Look overrides, FPS/resolution HUD) and multi-page `/docs`.
+- `skills/bebou-motion/` — Public coding-agent skill (`SKILL.md`, TypeScript `references/api.md`, Rust `references/rust-api.md`) for local CLI rendering and real-time web preview.
 - `crates/bebou-motion/` — Core Rust library (`math`, `units`, `reactive`, `beats`, `stage`, `camera3d`, `bokeh`, `soundtrack`, `canvas`, `pixel_font`, `ui`, `looks`, `nodes`, `blocks`, `gpu`, `encoder`, `video_io`, `runner`) + 25 WGSL shaders in `shaders/`.
 - `crates/bebou-motion-cli/` — Standalone `bebou-motion` spec-as-code CLI binary.
 - `examples/` — Both Rust (`.rs`) and TypeScript (`.ts`) showcase specs covering every node, block, and look.

@@ -59878,6 +59878,11 @@ async function mountBebouStage(target, sceneFn, opts = {}) {
     const targetScale = clamp(Math.max(minScale, baseScale * drsMultiplier), 0.35, 2.5);
     renderer.resize(width, height, targetScale);
   };
+  if (stage.width !== width || stage.height !== height) {
+    width = stage.width;
+    height = stage.height;
+    applyFittedResize();
+  }
   const getEffectiveDuration = () => {
     const d = stage.duration;
     if (d > 0)
@@ -60162,9 +60167,11 @@ async function mountBebouStage(target, sceneFn, opts = {}) {
         explicitDuration = nextDuration;
         fps = nextFps;
         background = nextBg;
-        if (nextWidth !== width || nextHeight !== height) {
-          width = nextWidth;
-          height = nextHeight;
+        const resolvedW = built.stage.width;
+        const resolvedH = built.stage.height;
+        if (resolvedW !== width || resolvedH !== height) {
+          width = resolvedW;
+          height = resolvedH;
           drsMultiplier = 1;
           applyFittedResize();
         }

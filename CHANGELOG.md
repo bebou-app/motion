@@ -5,6 +5,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), using s
 
 ## [Unreleased]
 
+### Added (Dual-Syntax Coding-Agent Skill & Live Preview Polish)
+- **Unified Rust & TypeScript video skill (`skills/bebou-motion/`)**: rewritten `SKILL.md` and added `references/rust-api.md` alongside updated `references/api.md`, covering both TypeScript (WebGPU + live real-time browser preview + WebCodecs MP4) and Rust (native Apple Metal + multi-core CPU + VideoToolbox MP4), syntax Rosetta Stone, verified copy-pasteable patterns for both targets, and `npx skills add bebou-app/motion` setup in `README.md`.
+- **Live web preview `--open` & dynamic aspect ratio (`cli/bebou-motion.mjs`, `src/embed.ts`)**: added `--open`, `--width`, and `--height` flags to `bebou-motion preview` (auto-opens the default browser cross-platform, Light Mode toolbar with live timecode, auto portrait/landscape `aspectRatio` framing), and synced `mountBebouStage` logical dimensions whenever a scene calls `stage.setSize(...)` on mount or across `hotSwap`.
+- **Rust prelude ergonomics (`crates/bebou-motion`)**: re-exported `BokehField3DOptions` and `DitherWaveCardOptions` from `blocks` and `bebou_motion::prelude`.
+
 ### Added & Fixed (Restored Live Web Studio + 60 FPS Mobile WebGPU)
 - **Dual-target repository (`crates/` Rust native Metal + `src/`/`web/` TypeScript WebGPU Studio)**: restored `src/`, `web/`, `test/`, `cli/`, `examples/*.ts`, and `.github/workflows/deploy.yml` alongside the pure-Rust native Metal workspace so `motion.bebou.app` stays continuously tested and deployed on Cloudflare Workers.
 - **Mobile 60 FPS WebGPU Optimizations (`src/embed.ts`, `src/gpuStage3d.ts`, `src/blocks/liquidGlass3d.ts`)**:

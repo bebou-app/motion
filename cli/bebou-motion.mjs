@@ -714,13 +714,37 @@ run().catch((err) => reportFatal(err));
   }
 }
 
+function openBrowserUrl(url) {
+  let bin;
+  let cmdArgs;
+  if (process.platform === 'darwin') {
+    bin = 'open';
+    cmdArgs = [url];
+  } else if (process.platform === 'win32') {
+    bin = 'cmd';
+    cmdArgs = ['/c', 'start', '', url];
+  } else {
+    bin = 'xdg-open';
+    cmdArgs = [url];
+  }
+  try {
+    const child = spawn(bin, cmdArgs, { detached: true, stdio: 'ignore' });
+    child.on('error', (err) => {
+      console.error(`Could not open browser automatically (${err.message}). Open ${url} manually.`);
+    });
+    child.unref();
+  } catch (err) {
+    console.error(`Could not open browser automatically (${err?.message ?? err}). Open ${url} manually.`);
+  }
+}
+
 async function runPreview(args, positionals) {
   if (!existsSync(BUNDLE_PATH)) {
     throw new Error(`Missing ${BUNDLE_PATH}. Run "npm run build" first.`);
   }
   const scenePath = positionals[0] ? resolve(positionals[0]) : null;
   if (!scenePath) {
-    throw new Error('Usage: bebou-motion preview <scene.ts|scene.json> [--port 4410]');
+    throw new Error('Usage: bebou-motion preview <scene.ts|scene.json> [--port 4410] [--open] [--width W] [--height H]');
   }
   if (!existsSync(scenePath)) {
     throw new Error(`Scene file not found: ${scenePath}`);
@@ -729,6 +753,8 @@ async function runPreview(args, positionals) {
   const sceneLabel = basename(scenePath);
   const assetBaseDir = dirname(scenePath);
   const port = Number(args.port ?? 4410);
+  const initialW = args.width ? Math.max(64, Math.round(Number(args.width))) : 1280;
+  const initialH = args.height ? Math.max(64, Math.round(Number(args.height))) : 720;
   let revision = 1;
 
   watch(scenePath, () => {
@@ -740,9 +766,21 @@ import { compileLiveSceneTs, mountBebouStage } from '/render-bundle.mjs';
 const canvas = document.getElementById('c');
 const playBtn = document.getElementById('play');
 const scrub = document.getElementById('scrub');
+const timeEl = document.getElementById('time');
 const meta = document.getElementById('meta');
 let rev = 0;
 let controller = null;
+
+function formatSec(s) {
+  return Number.isFinite(s) ? s.toFixed(2) + 's' : '0.00s';
+}
+
+function syncCanvasAspect() {
+  const w = controller?.stage?.width || ${initialW};
+  const h = controller?.stage?.height || ${initialH};
+  canvas.style.aspectRatio = w + ' / ' + h;
+  canvas.classList.toggle('portrait', h > w);
+}
 
 async function fetchSource() {
   return (await fetch('/scene.ts')).json();
@@ -750,7 +788,9 @@ async function fetchSource() {
 
 function updateMeta(extra) {
   const mode = controller?.usedWebGPU ? 'WebGPU' : 'Canvas2D';
-  meta.textContent = ${JSON.stringify(sceneLabel)} + ' · ' + mode + (extra ? ' · ' + extra : ' · hot-swap active');
+  const w = controller?.stage?.width || ${initialW};
+  const h = controller?.stage?.height || ${initialH};
+  meta.textContent = ${JSON.stringify(sceneLabel)} + ' · ' + w + 'x' + h + ' · ' + mode + (extra ? ' · ' + extra : ' · hot-swap active');
 }
 
 async function init() {
@@ -763,21 +803,25 @@ async function init() {
     return;
   }
   controller = await mountBebouStage(canvas, compiled.sceneFn, {
-    width: 1280,
-    height: 720,
+    width: ${initialW},
+    height: ${initialH},
     fps: 120,
     autoplay: true,
     loop: true,
     interactive: true,
     onFrame: ({ timeSec, fps }) => {
-      scrub.max = String(controller?.getDuration() || 8);
+      const dur = controller?.getDuration() || 8;
+      scrub.max = String(dur);
       scrub.value = String(timeSec);
+      timeEl.textContent = formatSec(timeSec) + ' / ' + formatSec(dur);
       playBtn.textContent = controller?.isPlaying() ? 'Pause' : 'Play';
       if (Math.random() < 0.08) updateMeta(fps.toFixed(0) + ' fps');
     },
     onError: (err) => { meta.textContent = 'Runtime error: ' + err.message; },
   });
+  syncCanvasAspect();
   scrub.max = String(controller.getDuration());
+  timeEl.textContent = formatSec(controller.getTime()) + ' / ' + formatSec(controller.getDuration());
   updateMeta('hot-swap active');
 }
 
@@ -799,6 +843,7 @@ async function hotReload() {
     meta.textContent = 'Swap error: ' + res.error;
     return;
   }
+  syncCanvasAspect();
   scrub.max = String(controller.getDuration());
   updateMeta('swapped in ' + res.swapMs.toFixed(1) + ' ms');
 }
@@ -816,7 +861,11 @@ playBtn.onclick = () => {
   playBtn.textContent = controller.isPlaying() ? 'Pause' : 'Play';
 };
 document.getElementById('restart').onclick = () => { controller?.seek(0); };
-scrub.oninput = () => { controller?.seek(Number(scrub.value)); };
+scrub.oninput = () => {
+  const t = Number(scrub.value);
+  controller?.seek(t);
+  timeEl.textContent = formatSec(t) + ' / ' + formatSec(controller?.getDuration() || 8);
+};
 `;
 
   const jsonPreviewScript = `
@@ -824,19 +873,33 @@ import { MotionCompositor, prepareSceneHtmlAssets } from '/render-bundle.mjs';
 const canvas = document.getElementById('c');
 const playBtn = document.getElementById('play');
 const scrub = document.getElementById('scrub');
+const timeEl = document.getElementById('time');
 const meta = document.getElementById('meta');
 const comp = await MotionCompositor.create(canvas, { preferWebGPU: true });
 const assets = { images: new Map() };
 let scene = null, rev = 0, playing = true, t = 0, last = 0;
+
+function formatSec(s) {
+  return Number.isFinite(s) ? s.toFixed(2) + 's' : '0.00s';
+}
+
+function syncCanvasAspect() {
+  const w = scene?.width || ${initialW};
+  const h = scene?.height || ${initialH};
+  canvas.style.aspectRatio = w + ' / ' + h;
+  canvas.classList.toggle('portrait', h > w);
+}
 
 async function reload() {
   const data = await (await fetch('/scene.json')).json();
   if (data.error) { meta.textContent = 'Error: ' + data.error; return; }
   rev = data.revision;
   scene = data.scene;
+  syncCanvasAspect();
   scrub.max = String(scene.duration);
+  timeEl.textContent = formatSec(t) + ' / ' + formatSec(scene.duration);
   await prepareSceneHtmlAssets(scene, assets);
-  meta.textContent = scene.id + ' · ' + (comp.usingWebGPU ? 'WebGPU' : 'Canvas2D') + ' · hot-reload active';
+  meta.textContent = scene.id + ' · ' + (scene.width || ${initialW}) + 'x' + (scene.height || ${initialH}) + ' · ' + (comp.usingWebGPU ? 'WebGPU' : 'Canvas2D') + ' · hot-reload active';
 }
 await reload();
 setInterval(async () => {
@@ -846,7 +909,10 @@ setInterval(async () => {
 
 playBtn.onclick = () => { playing = !playing; playBtn.textContent = playing ? 'Pause' : 'Play'; };
 document.getElementById('restart').onclick = () => { t = 0; };
-scrub.oninput = () => { t = Number(scrub.value); };
+scrub.oninput = () => {
+  t = Number(scrub.value);
+  if (scene) timeEl.textContent = formatSec(t) + ' / ' + formatSec(scene.duration);
+};
 
 function loop(now) {
   if (!last) last = now;
@@ -856,6 +922,7 @@ function loop(now) {
     if (playing) t = (t + dt) % scene.duration;
     comp.renderFrame(scene, t, assets);
     scrub.value = String(t);
+    timeEl.textContent = formatSec(t) + ' / ' + formatSec(scene.duration);
   }
   requestAnimationFrame(loop);
 }
@@ -868,23 +935,26 @@ requestAnimationFrame(loop);
 <meta charset="utf-8">
 <title>bebou-motion preview</title>
 <style>
-  body { margin:0; background:#F5F5F7; color:#18181B; font:14px -apple-system,system-ui,sans-serif; display:grid; place-items:center; min-height:100vh; padding:24px; box-sizing:border-box; }
-  .shell { width:min(1120px,100%); display:grid; gap:12px; }
-  canvas { width:100%; aspect-ratio:16/9; border-radius:16px; background:#fff; box-shadow:0 20px 50px rgba(15,23,42,.12); display:block; }
-  .bar { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
-  button { border:0; background:#E4E4E7; border-radius:10px; padding:7px 14px; font:600 13px inherit; cursor:pointer; }
-  button.primary { background:#FFD23F; color:#2B1A10; }
-  input[type=range] { flex:1; min-width:200px; accent-color:#D3336A; }
-  .meta { font:600 12.5px ui-monospace,monospace; color:#52525B; }
+  body { margin:0; background:#F5F5F7; color:#18181B; font:14px -apple-system,Inter,system-ui,sans-serif; display:grid; place-items:center; min-height:100vh; padding:24px; box-sizing:border-box; }
+  .shell { width:min(1160px,100%); display:grid; gap:12px; }
+  canvas { width:100%; aspect-ratio:${initialW}/${initialH}; border-radius:16px; background:#FFFFFF; border:1px solid rgba(24,24,27,.08); box-shadow:0 18px 44px rgba(15,23,42,.10); display:block; }
+  canvas.portrait { width:auto; max-width:100%; height:min(76vh,860px); margin:0 auto; }
+  .bar { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; background:#FFFFFF; border:1px solid rgba(24,24,27,.08); border-radius:14px; padding:10px 14px; box-shadow:0 4px 16px rgba(15,23,42,.06); }
+  button { border:1px solid rgba(24,24,27,.10); background:#F5F5F7; color:#18181B; border-radius:9px; padding:7px 14px; font:600 13px inherit; cursor:pointer; }
+  button.primary { background:#18181B; color:#FFFFFF; border-color:#18181B; }
+  input[type=range] { flex:1; min-width:180px; accent-color:#18181B; }
+  .time { font:600 12px ui-monospace,SFMono-Regular,Menlo,monospace; color:#18181B; font-variant-numeric:tabular-nums; }
+  .meta { font:500 12px ui-monospace,SFMono-Regular,Menlo,monospace; color:#52525B; }
 </style>
 </head>
 <body>
 <div class="shell">
-  <canvas id="c" width="1280" height="720"></canvas>
+  <canvas id="c" width="${initialW}" height="${initialH}"></canvas>
   <div class="bar">
     <button id="play" class="primary">Pause</button>
     <button id="restart">Restart</button>
     <input id="scrub" type="range" min="0" max="10" step="0.016" value="0">
+    <span class="time" id="time">0.00s / 0.00s</span>
     <span class="meta" id="meta">Loading...</span>
   </div>
 </div>
@@ -955,7 +1025,11 @@ ${tsMode ? tsPreviewScript : jsonPreviewScript}
   });
 
   await new Promise((r) => server.listen(port, '127.0.0.1', r));
-  console.log(`Live WebGPU preview running at http://127.0.0.1:${port} (watching ${scenePath})`);
+  const previewUrl = `http://127.0.0.1:${port}`;
+  console.log(`Live WebGPU preview running at ${previewUrl} (watching ${scenePath})`);
+  if (args.open) {
+    openBrowserUrl(previewUrl);
+  }
 }
 
 function normalizeCliArgs(argv) {
@@ -980,7 +1054,7 @@ async function main() {
 Usage:
   bebou-motion inspect     <scene.ts|scene.json> [--frames 9] [--at 0,2,4,6] [--cols 3] [--from <sec>] [--to <sec>] [--out sheet.png]
   bebou-motion render      <scene.ts|scene.json> [--take <dir>] [--fps 60|120] [--from <sec>] [--to <sec>] [--resolution 720p|1080p|4k] [--soundtrack track.mp3] [--out clip.mp4]
-  bebou-motion preview     <scene.ts|scene.json> [--port 4410]
+  bebou-motion preview     <scene.ts|scene.json> [--port 4410] [--open] [--width W] [--height H]
   bebou-motion extract-ref <input.mp4> [--frames 12] [--cols 4] [--threshold 0.18] [--out ref-sheet.png] [--json ref-cuts.json]
   bebou-motion compare     <target.mp4> <candidate.mp4> [--from <sec>] [--to <sec>] [--fps 12] [--sheet diff.png] [--bokeh-sheet bokeh.png] [--stack stacked.mp4] [--json report.json]`);
     return;
@@ -1020,6 +1094,9 @@ Usage:
       allowPositionals: true,
       options: {
         port: { type: 'string', default: '4410' },
+        open: { type: 'boolean', default: false },
+        width: { type: 'string' },
+        height: { type: 'string' },
       },
     });
     await runPreview(values, positionals);

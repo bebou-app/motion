@@ -15,12 +15,12 @@ pub mod product_card_3d;
 pub mod spec_scroll_wall;
 pub mod telemetry_console_3d;
 
-pub use bokeh_field_3d::{BokehField3D, BokehFieldLayout};
+pub use bokeh_field_3d::{BokehField3D, BokehField3DOptions, BokehFieldLayout};
 pub use command_palette_3d::{
     CommandItem, CommandPalette3D, CommandPaletteItem, CommandPaletteTheme,
 };
 pub use dither_wave_card::{
-    DitherFaceSource, DitherWaveCard, DitherWaveOrigin, DitherWavePalette,
+    DitherFaceSource, DitherWaveCard, DitherWaveCardOptions, DitherWaveOrigin, DitherWavePalette,
     resolve_dither_wave_phase,
 };
 pub use edge_glow_frame::EdgeGlowFrame;

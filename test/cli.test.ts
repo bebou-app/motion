@@ -87,6 +87,7 @@ describe('bebou-motion CLI --help', () => {
     expect(out).toContain('inspect');
     expect(out).toContain('render');
     expect(out).toContain('preview');
+    expect(out).toContain('--open');
     expect(out).toContain('extract-ref');
     expect(out).toContain('compare');
   });

@@ -384,6 +384,32 @@ describe('mountBebouStage headless Canvas 2D lifecycle', () => {
     expect(ctrl.getDuration()).toBe(7.0);
     ctrl.dispose();
   });
+
+  it('syncs logical canvas dimensions when a scene calls stage.setSize on mount and hotSwap', async () => {
+    const { canvas } = createInteractiveMockCanvas(1280, 720);
+    const ctrl = await mountBebouStage(
+      canvas,
+      (stage) => {
+        stage.setSize(1080, 1920);
+        return {};
+      },
+      { width: 1280, height: 720, duration: 3, autoplay: false, preferWebGPU: false }
+    );
+
+    expect(ctrl.stage.width).toBe(1080);
+    expect(ctrl.stage.height).toBe(1920);
+    expect(canvas.height).toBeGreaterThan(canvas.width);
+
+    const swap = ctrl.hotSwap((stage) => {
+      stage.setSize(1920, 1080);
+      return {};
+    });
+    expect(swap.ok).toBe(true);
+    expect(ctrl.stage.width).toBe(1920);
+    expect(ctrl.stage.height).toBe(1080);
+    expect(canvas.width).toBeGreaterThan(canvas.height);
+    ctrl.dispose();
+  });
 });
 
 describe('mobile 60 FPS helpers (scissor rect & display-fitted scaling)', () => {

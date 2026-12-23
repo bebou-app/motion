@@ -38,8 +38,8 @@ pub use runner::{run_scene, run_scene_with_args};
 pub mod prelude {
     pub use crate::beats::BeatGrid;
     pub use crate::blocks::{
-        BokehField3D, BokehFieldLayout, CommandItem, CommandPalette3D, CommandPaletteTheme,
-        DitherFaceSource, DitherWaveCard, DitherWaveOrigin, DitherWavePalette, EdgeGlowFrame,
+        BokehField3D, BokehField3DOptions, BokehFieldLayout, CommandItem, CommandPalette3D, CommandPaletteTheme,
+        DitherFaceSource, DitherWaveCard, DitherWaveCardOptions, DitherWaveOrigin, DitherWavePalette, EdgeGlowFrame,
         KineticCue, KineticSequenceOptions, KineticTheme, KineticWord, KineticWordSegment,
         LetterPortal, LetterPortalDiveOptions, LetterPortalTheme, LightRibbon3D, LightRibbonMode,
         LiquidGlass3D, LiquidGlass3DOptions, LiquidGlassFaceContent, LiquidGlassFlipTarget,

@@ -288,6 +288,12 @@ export async function mountBebouStage(
     renderer.resize(width, height, targetScale);
   };
 
+  if (stage.width !== width || stage.height !== height) {
+    width = stage.width;
+    height = stage.height;
+    applyFittedResize();
+  }
+
   const getEffectiveDuration = (): number => {
     const d = stage.duration;
     if (d > 0) return d;
@@ -593,9 +599,11 @@ export async function mountBebouStage(
         fps = nextFps;
         background = nextBg;
 
-        if (nextWidth !== width || nextHeight !== height) {
-          width = nextWidth;
-          height = nextHeight;
+        const resolvedW = built.stage.width;
+        const resolvedH = built.stage.height;
+        if (resolvedW !== width || resolvedH !== height) {
+          width = resolvedW;
+          height = resolvedH;
           drsMultiplier = 1.0;
           applyFittedResize();
         }
