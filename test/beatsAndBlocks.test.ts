@@ -986,4 +986,21 @@ describe('mat4Invert & LiquidGlass3D', () => {
     expect(lowPacked[78]).toBe(1);
     expect(lowPacked[79]).toBe(20);
   });
+
+  it('LiquidGlass3D.uiPanel + wrapFront builds a thin flush optical UI card group', () => {
+    const panel = LiquidGlass3D.uiPanel(720, 420, 22, { accent: '#10B981' });
+    expect(panel.width.initial).toBe(722);
+    expect(panel.height.initial).toBe(422);
+    expect(panel.depth.initial).toBe(16);
+    expect(panel.bevel).toBe(5);
+    expect(panel.cornerRadius).toBe(23);
+    expect(panel.cushion).toBeCloseTo(0.18, 4);
+    expect(panel.frontFaceZ()).toBeCloseTo(9, 4);
+
+    const ui = new Node3D({ width: 720, height: 420 });
+    const group = panel.wrapFront(ui);
+    expect(group.children).toHaveLength(2);
+    expect(ui.z.initial).toBeCloseTo(9, 4);
+    expect(ui.renderOrder).toBeGreaterThan(panel.renderOrder);
+  });
 });

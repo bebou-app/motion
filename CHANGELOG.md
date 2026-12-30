@@ -5,6 +5,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), using s
 
 ## [Unreleased]
 
+### Added (`LiquidGlass3D` UI Panel Preset — Rust & TypeScript)
+- **Flush Apple Liquid Glass UI Panel Preset (`crates/bebou-motion/src/blocks/liquid_glass_3d.rs`, `src/blocks/liquidGlass3d.ts`, `skills/bebou-motion/`)**:
+  - Added `LiquidGlass3DOptions::ui_panel(w, h, corner_radius)` / `LiquidGlass3D::ui_panel(w, h, corner_radius)` + `front_face_z()` + `wrap_front(node)` in Rust and matching `LiquidGlass3D.uiPanelOptions` / `LiquidGlass3D.uiPanel` + `frontFaceZ()` + `wrapFront(node)` in TypeScript (`width + 2`, `depth: 16`, `bevel: 5`, `cushion: 0.18`, `ior: 1.48`, front surface mounted flush at `z = depth * 0.5 + 1.0`) so UI glass cards render with thin natural bevels and zero double-frame overhang while keeping `default()` intact for thick 3D specimens/dies.
+  - Updated `skills/bebou-motion/{SKILL.md,references/rust-api.md,references/api.md}` and added Metal GPU visual + TypeScript unit tests (`+2` tests).
+
 ### Added & Fixed (Optical Shadow/Bokeh Fixes & 271-Test Rust Visual Verification Suite)
 - **Automatic `SurfaceBleed` on `UiCard` (`crates/bebou-motion/src/{stage,ui,canvas,nodes/ui_card,gpu/mod}.rs`)**:
   - Added symmetric `SurfaceBleed` (`compute_ui_bleed`, capped at `192 px`) so `UiCard` drop shadows and glows automatically expand the rasterized canvas and 3D quad without clipping at card edges or leaving hard square corner triangles, while preserving exact logical `width`/`height` for `row`/`stack`/`align_to` layout and `StudioFloor` shadow projection.

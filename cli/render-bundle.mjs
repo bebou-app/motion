@@ -8644,7 +8644,7 @@ fn fs_glass(inp: VsOut) -> @location(0) vec4<f32> {
 }
 `
 );
-var LiquidGlass3D = class extends Node3D {
+var LiquidGlass3D = class _LiquidGlass3D extends Node3D {
   type = "liquidGlass3d";
   material;
   cornerRadius;
@@ -8715,6 +8715,57 @@ var LiquidGlass3D = class extends Node3D {
     this.dispersion = new Prop(clamp(opts.dispersion ?? defaults.dispersion, 0, 1), "number");
     this.faceIndex = new Prop(0, "discrete");
     this.materialIndex = new Prop(matIdx, "discrete");
+  }
+  /**
+   * Thin, flush Apple Liquid Glass panel options calibrated for backing a UI card (`HtmlSurface`)
+   * without chunky specimen bevels or perspective parallax drift.
+   */
+  static uiPanelOptions(width, height, cornerRadius = 22, overrides = {}) {
+    return {
+      material: "liquid",
+      layout: "none",
+      opticsMode: "raytrace",
+      rayBounces: 2,
+      width: width + 2,
+      height: height + 2,
+      depth: 16,
+      cornerRadius: cornerRadius + 1,
+      bevel: 5,
+      ior: 1.48,
+      dispersion: 0.24,
+      frost: 0.22,
+      refractionStrength: 0.82,
+      saturation: 1.42,
+      tintStrength: 0.44,
+      tint: "#081228",
+      accent: "#38BDF8",
+      cushion: 0.18,
+      refractDistance: 320,
+      castShadow: false,
+      renderOrder: 5,
+      ...overrides
+    };
+  }
+  /** Creates a thin, flush optical glass backing panel for a UI card of size `(width, height)`. */
+  static uiPanel(width, height, cornerRadius = 22, overrides = {}) {
+    return new _LiquidGlass3D(_LiquidGlass3D.uiPanelOptions(width, height, cornerRadius, overrides));
+  }
+  /** Exact local `z` offset (`depth * 0.5 + 1`) for mounting a UI surface flush on the front face. */
+  frontFaceZ() {
+    return this.depth.initial * 0.5 + 1;
+  }
+  /**
+   * Groups this glass panel with a front-mounted node (e.g. `HtmlSurface`) positioned flush
+   * at `frontFaceZ()` and ordered strictly above the glass pass.
+   */
+  wrapFront(front) {
+    const group = new Group3D();
+    front.z.setInitial(this.frontFaceZ());
+    if (front.renderOrder <= this.renderOrder) {
+      front.renderOrder = this.renderOrder + 10;
+    }
+    group.add(this, front);
+    return group;
   }
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   getProps() {

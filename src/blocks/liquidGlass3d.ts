@@ -9,7 +9,7 @@ import {
   type EaseSpec,
   type TweenOptions,
 } from '../reactive.js';
-import { mat4Invert, Node3D, type Mat4, type Node3DOptions } from '../stage.js';
+import { Group3D, mat4Invert, Node3D, type Mat4, type Node3DOptions } from '../stage.js';
 import { parseHexRgb01, srgbChannelToLinear } from '../webgpu.js';
 import {
   DISPLAY_FONT_STACK,
@@ -1796,6 +1796,71 @@ export class LiquidGlass3D extends Node3D {
     this.dispersion = new Prop<number>(clamp(opts.dispersion ?? defaults.dispersion, 0, 1), 'number');
     this.faceIndex = new Prop<number>(0, 'discrete');
     this.materialIndex = new Prop<number>(matIdx, 'discrete');
+  }
+
+  /**
+   * Thin, flush Apple Liquid Glass panel options calibrated for backing a UI card (`HtmlSurface`)
+   * without chunky specimen bevels or perspective parallax drift.
+   */
+  static uiPanelOptions(
+    width: number,
+    height: number,
+    cornerRadius = 22,
+    overrides: Partial<LiquidGlass3DOptions> = {}
+  ): LiquidGlass3DOptions {
+    return {
+      material: 'liquid',
+      layout: 'none',
+      opticsMode: 'raytrace',
+      rayBounces: 2,
+      width: width + 2,
+      height: height + 2,
+      depth: 16,
+      cornerRadius: cornerRadius + 1,
+      bevel: 5,
+      ior: 1.48,
+      dispersion: 0.24,
+      frost: 0.22,
+      refractionStrength: 0.82,
+      saturation: 1.42,
+      tintStrength: 0.44,
+      tint: '#081228',
+      accent: '#38BDF8',
+      cushion: 0.18,
+      refractDistance: 320,
+      castShadow: false,
+      renderOrder: 5,
+      ...overrides,
+    };
+  }
+
+  /** Creates a thin, flush optical glass backing panel for a UI card of size `(width, height)`. */
+  static uiPanel(
+    width: number,
+    height: number,
+    cornerRadius = 22,
+    overrides: Partial<LiquidGlass3DOptions> = {}
+  ): LiquidGlass3D {
+    return new LiquidGlass3D(LiquidGlass3D.uiPanelOptions(width, height, cornerRadius, overrides));
+  }
+
+  /** Exact local `z` offset (`depth * 0.5 + 1`) for mounting a UI surface flush on the front face. */
+  frontFaceZ(): number {
+    return this.depth.initial * 0.5 + 1;
+  }
+
+  /**
+   * Groups this glass panel with a front-mounted node (e.g. `HtmlSurface`) positioned flush
+   * at `frontFaceZ()` and ordered strictly above the glass pass.
+   */
+  wrapFront(front: Node3D): Group3D {
+    const group = new Group3D();
+    front.z.setInitial(this.frontFaceZ());
+    if (front.renderOrder <= this.renderOrder) {
+      front.renderOrder = this.renderOrder + 10;
+    }
+    group.add(this, front);
+    return group;
   }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any

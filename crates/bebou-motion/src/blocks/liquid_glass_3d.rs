@@ -9,7 +9,7 @@ use parking_lot::RwLock;
 use crate::canvas::{Canvas2D, FontStyle, TextAlign, TextBaseline};
 use crate::math::{Color, Ease, Mat4, Vec3, clamp, fnv1a64};
 use crate::reactive::{Action, AnyProp, Prop, action_all, action_chain, action_wait};
-use crate::stage::{IntoNode, Node3D, NodeContent, SpecialGpuKind};
+use crate::stage::{Group3D, IntoNode, Node3D, NodeContent, SpecialGpuKind};
 use crate::units::{Spring, Tween};
 
 /// 96 floats = 384 bytes (4x mat4x4 + 8x vec4, strictly 16-byte aligned).
@@ -383,6 +383,37 @@ pub struct LiquidGlass3DOptions {
     pub ray_bounces: Option<u32>,
     pub refract_distance: f64,
     pub cushion: Option<f64>,
+}
+
+impl LiquidGlass3DOptions {
+    /// Thin, flush Apple Liquid Glass panel preset calibrated for backing a `UiCard` or
+    /// `HtmlSurface` without bulky double-borders or perspective parallax drift.
+    ///
+    /// Pairs naturally with [`LiquidGlass3D::front_face_z`] and [`LiquidGlass3D::wrap_front`].
+    pub fn ui_panel(width: f64, height: f64, corner_radius: f64) -> Self {
+        Self {
+            material: LiquidGlassMaterial::Liquid,
+            layout: Some(LiquidGlassLayout::None),
+            optics_mode: Some(OpticsMode::Raytrace),
+            ray_bounces: Some(2),
+            width: width + 2.0,
+            height: height + 2.0,
+            depth: 16.0,
+            corner_radius: corner_radius + 1.0,
+            bevel: 5.0,
+            ior: Some(1.48),
+            dispersion: Some(0.24),
+            frost: Some(0.22),
+            refraction_strength: Some(0.82),
+            saturation: Some(1.42),
+            tint_strength: Some(0.44),
+            tint: Some(Color::from_hex("#081228")),
+            accent: Color::from_hex("#38BDF8"),
+            cushion: Some(0.18),
+            refract_distance: 320.0,
+            ..Default::default()
+        }
+    }
 }
 
 impl Default for LiquidGlass3DOptions {
@@ -1335,6 +1366,35 @@ impl LiquidGlass3D {
         })
     }
 
+    /// Creates a thin, flush optical glass backing panel for a `UiCard` of logical size
+    /// `(width, height)` and `corner_radius`, avoiding chunky specimen-slab bevels.
+    pub fn ui_panel(width: f64, height: f64, corner_radius: f64) -> Self {
+        Self::new(LiquidGlass3DOptions::ui_panel(width, height, corner_radius))
+            .cast_shadow(false)
+            .render_order(5)
+    }
+
+    /// Exact local `z` offset (`depth * 0.5 + 1.0`) for mounting a `UiCard` flush on the
+    /// front face of this glass slab without perspective edge drift.
+    pub fn front_face_z(&self) -> f64 {
+        self.depth.initial() * 0.5 + 1.0
+    }
+
+    /// Groups this glass slab with a front-mounted node (typically a `UiCard`) positioned
+    /// flush at [`Self::front_face_z`] and ordered strictly above the glass pass.
+    pub fn wrap_front(&self, front: impl IntoNode) -> Group3D {
+        let group = Group3D::group();
+        let slab_order = self.node.render_order_value();
+        let mut front_node = front.into_node();
+        front_node.z.set_initial(self.front_face_z());
+        if front_node.render_order_value() <= slab_order {
+            front_node = front_node.render_order(slab_order + 10);
+        }
+        group.add(&self.node);
+        group.add(&front_node);
+        group
+    }
+
     /// Returns the active material preset at time `t` (tracking `flip_to` swaps).
     pub fn active_material(&self, t: f64, use_live: bool) -> LiquidGlassMaterial {
         let idx = LiquidGlassContent::eval_usize(&self.material_index, t, use_live);
@@ -1818,5 +1878,25 @@ mod tests {
             let mut canvas = Canvas2D::new(200.0, 200.0, 1.0);
             l.content().render_surface(&l, &mut canvas, 0.0, false);
         }
+    }
+
+    #[test]
+    fn ui_panel_preset_and_wrap_front() {
+        let opts = LiquidGlass3DOptions::ui_panel(720.0, 420.0, 22.0);
+        assert_eq!(opts.width, 722.0);
+        assert_eq!(opts.height, 422.0);
+        assert_eq!(opts.depth, 16.0);
+        assert_eq!(opts.bevel, 5.0);
+        assert_eq!(opts.corner_radius, 23.0);
+        assert_eq!(opts.cushion, Some(0.18));
+
+        let panel = LiquidGlass3D::ui_panel(720.0, 420.0, 22.0);
+        assert!((panel.front_face_z() - 9.0).abs() < 1e-6);
+
+        let ui_node = crate::nodes::UiCard::new(crate::ui::box_().full_size()).size(720.0, 420.0);
+        let group = panel.wrap_front(ui_node.clone());
+        assert_eq!(group.children().len(), 2);
+        assert!((ui_node.z.initial() - 9.0).abs() < 1e-6);
+        assert!(ui_node.render_order_value() > panel.render_order_value());
     }
 }

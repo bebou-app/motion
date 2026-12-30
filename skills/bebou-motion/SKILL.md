@@ -115,6 +115,7 @@ bebou-motion doctor
   - Landscape `16:9`: `1920×1080` (`--resolution 1080p`) or `3840×2160` (`--resolution 4k`).
   - Vertical `9:16`: call `stage.setSize(1080, 1920)` (or `1440, 2560`) in the scene, or pass `--width` / `--height` to the CLI.
 - **Volumetric 3D & transitions:** prefer raymarched `LiquidGlass3D` (`.flipTo()` / `.flip_to()`, `.reveal()`), beat-locked cuts (`stage.beats(bpm)`), `DitherWaveCard`, `MacroScreenLook` pulse glitch, and continuous 3D camera moves over flat dissolves.
+- **UI Glass Panels (no thick double-border overhang):** reserve `LiquidGlass3DOptions::default()` (`depth: 88`, `bevel: 24`) for standalone 3D specimens/dies. Whenever backing a `UiCard` or `HtmlSurface` with raymarched glass, use **`LiquidGlass3D::ui_panel(w, h, r).wrap_front(card)`** (Rust) or **`LiquidGlass3D.uiPanel(w, h, r).wrapFront(card)`** (TypeScript) — thin flush optical glass (`width + 2`, `depth: 16`, `bevel: 5`, `cushion: 0.18`, `ior: 1.48`, UI auto-mounted at `z = depth * 0.5 + 1.0`) paired with a translucent card fill (`0.60–0.72`) and subtle `1 px` border so the bevel reads like crisp Apple Liquid Glass instead of a bulky plastic frame.
 - **Rendering integrity (no low-res shortcuts):** keep lighting, glows, bokeh, and liquid glass as analytical WGSL shaders; keep foreground UI/text crisp vector, Flexbox, HTML/SVG, or analytical GPU geometry (driven by real 1D audio FFT when audio-reactive).
 
 ---

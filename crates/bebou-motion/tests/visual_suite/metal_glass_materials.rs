@@ -929,3 +929,51 @@ fn liquid_glass_raytrace_liquid_dispersive_grazing_rim_no_stipple() {
         ),
     );
 }
+
+#[test]
+fn liquid_glass_ui_panel_wrap_front_flush_thin_bevel() {
+    // Verifies `LiquidGlass3D::ui_panel` + `wrap_front` mounts a `UiCard` flush on a thin
+    // optical glass pane (`depth=16`, `bevel=5`, `width+2`, `z=9`) with zero thick plastic
+    // overhang even when placed off-axis in perspective (`x=340, y=160`).
+    let w = 680.0;
+    let h = 340.0;
+    let mut stage = Stage::new().bg(Color::from_hex("#0A1D42"));
+    stage.camera.set_fov(38.0).set_pos(0.0, 0.0, 1568.27).set_target(0.0, 0.0, 0.0);
+
+    let panel = LiquidGlass3D::ui_panel(w, h, 22.0);
+    assert!((panel.depth.initial() - 16.0).abs() < 1e-6);
+    assert!((panel.front_face_z() - 9.0).abs() < 1e-6);
+
+    let ui_card = UiCard::new(
+        ui::col()
+            .full_size()
+            .center()
+            .padding(28.0)
+            .radius(22.0)
+            .bg(Color::rgba(8, 15, 32, 0.66))
+            .border(1.0, Color::rgba(96, 165, 250, 0.35))
+            .child(ui::display("Flush Glass Panel").size(30.0).bold().color("#F8FAFC")),
+    )
+    .size(w, h)
+    .cast_shadow(false);
+
+    let group = panel.wrap_front(ui_card).pos(320.0, 140.0, 0.0);
+    stage.add(group);
+
+    let f = render_oracle(640, 360, &mut stage, 0.0);
+    assert!(f.hdr.all_finite());
+    // Off-axis panel sits in top-right quadrant (x ~ 314..540, y ~ 76..190); verify crisp
+    // front text rendering inside the card and zero thick white overhang 8px below the card.
+    let card_center = f.img.stats(&Roi::Rect { x: 350, y: 110, w: 160, h: 48 });
+    let outside_below = f.img.stats(&Roi::Rect { x: 360, y: 198, w: 120, h: 12 });
+    assert_visual(
+        "liquid_glass_ui_panel_flush_bevel",
+        card_center.max_luma > 0.55 && outside_below.max_luma < 0.20,
+        &f.img,
+        None,
+        format!(
+            "ui_panel overhang/rendering failed: card_center.max_luma={:.3}, outside_below.max_luma={:.3}",
+            card_center.max_luma, outside_below.max_luma
+        ),
+    );
+}
