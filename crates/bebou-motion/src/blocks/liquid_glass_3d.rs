@@ -1469,7 +1469,13 @@ impl LiquidGlass3D {
             .duration
             .map_or(0.24, |d| (d * 0.52).min(0.28));
         let fade_tw = Tween::dur(fade_dur).out_cubic().delay(opts.delay);
+        let vis_action = if opts.delay > 0.0 {
+            action_chain(vec![action_wait(opts.delay), self.node.visible.snap(true)])
+        } else {
+            self.node.visible.snap(true)
+        };
         action_all(vec![
+            vis_action,
             self.node.opacity.from_to(0.0, 1.0, fade_tw),
             self.node.scale.from_to(opts.from_scale, 1.0, tw),
             self.node

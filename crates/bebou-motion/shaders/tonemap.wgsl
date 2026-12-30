@@ -30,7 +30,9 @@ fn ignT(px: vec2<f32>, frame: f32) -> f32 {
 }
 
 fn toneMapHighlight(colIn: vec3<f32>, mode: f32) -> vec3<f32> {
-  let col = max(colIn, vec3<f32>(0.0));
+  // Guard against f16 +Inf / NaN so `col / maxC` never yields Inf/Inf = NaN black holes.
+  let safeIn = select(vec3<f32>(0.0), colIn, colIn == colIn);
+  let col = clamp(safeIn, vec3<f32>(0.0), vec3<f32>(60000.0));
   let maxC = max(col.r, max(col.g, col.b));
   if (mode < 0.5 || maxC <= 1.0) { return clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)); }
   let excess = maxC - 1.0;

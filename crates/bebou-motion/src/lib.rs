@@ -85,7 +85,7 @@ pub mod prelude {
     pub use crate::soundtrack::{Soundtrack, SoundtrackBands, SoundtrackHandle, SoundtrackOptions};
     pub use crate::stage::{
         AlignAnchor, GlassOptions, Group3D, IntoNode, LayoutAlign, Node3D, NodeContent,
-        OledOptions, Stage, StudioFloorOptions, align_to, row, stack,
+        OledOptions, Stage, StudioFloorOptions, SurfaceBleed, align_to, row, stack,
     };
     pub use crate::ui::{self, Align, Justify, RadialAura, RichSpan, UiNode};
     pub use crate::units::{DurationExt, Spring, Tween};

@@ -17,6 +17,10 @@ struct BokehUniforms {
   b7: vec4<f32>,
   // b8: (maxNearCoc, maxFarCoc, tileMaskW, tileMaskH)
   b8: vec4<f32>,
+  // b9: (stageBgLinR, stageBgLinG, stageBgLinB, 0)
+  b9: vec4<f32>,
+  // b10: (focusDistance, aperture, nearPlane, 0)
+  b10: vec4<f32>,
 };
 
 fn blurPresence(r: f32) -> f32 {
@@ -82,12 +86,13 @@ fn zeroAcc() -> CellAcc {
 
 fn finalizeAndStoreCell(acc: CellAcc, at: vec2<i32>) {
   if (acc.countSum > 0.0001 && acc.impSum > 1e-6) {
-    let meanRgb = acc.rgbSum / acc.countSum;
+    // Clamp below IEEE-754 f16 max (65504) so Rgba16Float storage never overflows to +Inf -> NaN.
+    let meanRgb = clamp(acc.rgbSum / acc.countSum, vec3<f32>(0.0), vec3<f32>(60000.0));
     let centroid = acc.posSum / acc.impSum;
     let variance = max(0.0, (acc.sqSum / acc.impSum) - dot(centroid, centroid));
     let meanRad = acc.radSum / acc.impSum;
-    textureStore(pyramidLightOut, at, vec4<f32>(meanRgb, acc.countSum));
-    textureStore(pyramidMomentOut, at, vec4<f32>(centroid.x, centroid.y, variance, meanRad));
+    textureStore(pyramidLightOut, at, vec4<f32>(meanRgb, min(acc.countSum, 60000.0)));
+    textureStore(pyramidMomentOut, at, vec4<f32>(centroid.x, centroid.y, min(variance, 60000.0), meanRad));
   } else {
     textureStore(pyramidLightOut, at, vec4<f32>(0.0));
     textureStore(pyramidMomentOut, at, vec4<f32>(0.0));

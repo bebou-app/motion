@@ -18,6 +18,8 @@ struct BokehUniforms {
   b6: vec4<f32>,
   b7: vec4<f32>,
   b8: vec4<f32>,
+  b9: vec4<f32>,
+  b10: vec4<f32>,
 };
 
 @group(0) @binding(0) var samp: sampler;
@@ -50,8 +52,12 @@ fn vs_coc(@builtin(vertex_index) vid: u32) -> VsOut {
 @fragment
 fn fs_coc(inp: VsOut) -> @location(0) vec4<f32> {
   let op = u.q0.z;
-  let texA = textureSampleLevel(quadTex, samp, inp.uv, 0.0).a * op;
-  if (texA <= 0.015) { discard; }
+  let sampleA = textureSampleLevel(quadTex, samp, inp.uv, 0.0).a;
+  let texA = sampleA * op;
+  // Discard soft drop-shadow/glow skirts (< 65% texture alpha) so even heavy blurred
+  // drop shadows never overwrite background CoC with a sharp halo ring, while keeping DoF
+  // on fading solid cards down to node opacity 0.08.
+  if (sampleA < 0.65 || texA < 0.08) { discard; }
 
   let nearP = max(u.q3.x, 1.0);
   let z = max(inp.viewDepth, nearP);
@@ -62,5 +68,6 @@ fn fs_coc(inp: VsOut) -> @location(0) vec4<f32> {
   let cocScale = max(b.b3.y, 0.1);
 
   let signedCoC = clamp(((z - zf) / z) * aperture * 64.0 * cocScale * resScale, -maxR, maxR);
-  return vec4<f32>(signedCoC, z, clamp(texA, 0.015, 1.0), 1.0);
+  let cov = select(clamp(texA, 0.08, 1.0), 1.0, sampleA >= 0.85 && op >= 0.98);
+  return vec4<f32>(signedCoC, z, cov, 1.0);
 }

@@ -10,8 +10,8 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 
 use crate::canvas::Canvas2D;
-use crate::stage::{Node3D, NodeContent};
-use crate::ui::{UiNode, render_ui_tree};
+use crate::stage::{Node3D, NodeContent, SurfaceBleed};
+use crate::ui::{UiNode, compute_ui_bleed, render_ui_tree, render_ui_tree_in_rect};
 
 use super::{eval_f64, fnv1a64_init, hash_f32, hash_i64, hash_str, hash_u64};
 
@@ -19,6 +19,7 @@ enum UiSource {
     Static {
         tree: UiNode,
         tree_hash: u64,
+        bleed: SurfaceBleed,
     },
     Dynamic {
         builder: Arc<dyn Fn(f64) -> UiNode + Send + Sync>,
@@ -28,6 +29,7 @@ enum UiSource {
 struct CachedEval {
     t_bits: u64,
     hash: u64,
+    bleed: SurfaceBleed,
     tree: UiNode,
 }
 
@@ -37,9 +39,11 @@ struct UiCardContent {
 }
 
 impl UiCardContent {
-    fn eval_cached(&self, t: f64) -> (u64, Option<UiNode>) {
+    fn eval_cached(&self, t: f64) -> (u64, SurfaceBleed, Option<UiNode>) {
         match &self.source {
-            UiSource::Static { tree_hash, .. } => (*tree_hash, None),
+            UiSource::Static {
+                tree_hash, bleed, ..
+            } => (*tree_hash, *bleed, None),
             UiSource::Dynamic { builder } => {
                 let t_bits = if t == 0.0 { 0.0_f64.to_bits() } else { t.to_bits() };
                 {
@@ -47,17 +51,19 @@ impl UiCardContent {
                     if let Some(cached) = guard.as_ref()
                         && cached.t_bits == t_bits
                     {
-                        return (cached.hash, Some(cached.tree.clone()));
+                        return (cached.hash, cached.bleed, Some(cached.tree.clone()));
                     }
                 }
                 let tree = builder(t);
                 let hash = tree.content_hash();
+                let bleed = compute_ui_bleed(&tree);
                 *self.cache.lock() = Some(CachedEval {
                     t_bits,
                     hash,
+                    bleed,
                     tree: tree.clone(),
                 });
-                (hash, Some(tree))
+                (hash, bleed, Some(tree))
             }
         }
     }
@@ -68,29 +74,47 @@ impl NodeContent for UiCardContent {
         "uiCard"
     }
 
+    fn surface_bleed(&self, _node: &Node3D, t: f64, _use_live: bool) -> SurfaceBleed {
+        let (_, bleed, _) = self.eval_cached(t);
+        bleed
+    }
+
     fn dirty_hash(&self, node: &Node3D, t: f64, use_live: bool) -> Option<u64> {
         let w = (eval_f64(&node.width, t, use_live).round() as i64).max(1);
         let h = (eval_f64(&node.height, t, use_live).round() as i64).max(1);
         let dpr = node.dpr_value().clamp(1.0, 4.0);
-        let (content_hash, _) = self.eval_cached(t);
+        let (content_hash, bleed, _) = self.eval_cached(t);
 
         let mut key = fnv1a64_init();
         key = hash_str(key, "uicard");
         key = hash_i64(key, w);
         key = hash_i64(key, h);
         key = hash_f32(key, dpr);
+        key = hash_f32(key, bleed.x);
+        key = hash_f32(key, bleed.y);
         key = hash_u64(key, content_hash);
         Some(key)
     }
 
-    fn render_surface(&self, _node: &Node3D, canvas: &mut Canvas2D, t: f64, _use_live: bool) {
-        match &self.source {
-            UiSource::Static { tree, .. } => {
+    fn render_surface(&self, node: &Node3D, canvas: &mut Canvas2D, t: f64, use_live: bool) {
+        let lw = eval_f64(&node.width, t, use_live).max(1.0) as f32;
+        let lh = eval_f64(&node.height, t, use_live).max(1.0) as f32;
+        let (_, bleed, dyn_tree) = self.eval_cached(t);
+        let expanded = !bleed.is_zero()
+            && canvas.width() >= lw + bleed.horizontal() - 0.5
+            && canvas.height() >= lh + bleed.vertical() - 0.5;
+        let draw = |tree: &UiNode, canvas: &mut Canvas2D| {
+            if expanded {
+                render_ui_tree_in_rect(tree, canvas, bleed.x, bleed.y, lw, lh);
+            } else {
                 render_ui_tree(tree, canvas);
             }
+        };
+        match &self.source {
+            UiSource::Static { tree, .. } => draw(tree, canvas),
             UiSource::Dynamic { .. } => {
-                if let (_, Some(tree)) = self.eval_cached(t) {
-                    render_ui_tree(&tree, canvas);
+                if let Some(tree) = dyn_tree.as_ref() {
+                    draw(tree, canvas);
                 }
             }
         }
@@ -118,11 +142,16 @@ impl UiCard {
         Self::static_node(tree)
     }
 
-    /// Creates a `UiCard` from a static [`UiNode`] tree with precomputed `content_hash()`.
+    /// Creates a `UiCard` from a static [`UiNode`] tree with precomputed `content_hash()` and `surface_bleed()`.
     pub fn static_node(tree: UiNode) -> Self {
         let tree_hash = tree.content_hash();
+        let bleed = compute_ui_bleed(&tree);
         let content = UiCardContent {
-            source: UiSource::Static { tree, tree_hash },
+            source: UiSource::Static {
+                tree,
+                tree_hash,
+                bleed,
+            },
             cache: Mutex::new(None),
         };
         let node = Node3D::new(content)

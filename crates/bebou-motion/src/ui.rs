@@ -2318,17 +2318,127 @@ fn measure_leaf(canvas: &Canvas2D, node: &UiNode, known: Size<Option<f32>>) -> S
     }
 }
 
-/// Computes `taffy` flexbox layout for `root` across `canvas`'s logical bounds and renders
-/// the entire tree in painter's order onto `canvas`.
-pub fn render_ui_tree(root: &UiNode, canvas: &mut Canvas2D) {
-    let logical_w = canvas.width();
-    let logical_h = canvas.height();
+/// Maximum auto-bleed padding per side (logical pixels) for `UiCard` shadows/glows.
+pub const MAX_UI_SURFACE_BLEED: f32 = 192.0;
+
+/// Computes symmetric logical surface bleed `(x, y)` required so drop shadows and radial glows
+/// inside `root` never clip against the outer raster canvas perimeter.
+pub fn compute_ui_bleed(root: &UiNode) -> crate::stage::SurfaceBleed {
+    #[allow(clippy::too_many_arguments)]
+    fn walk(
+        node: &UiNode,
+        in_l: f32,
+        in_r: f32,
+        in_t: f32,
+        in_b: f32,
+        out_l: &mut f32,
+        out_r: &mut f32,
+        out_t: &mut f32,
+        out_b: &mut f32,
+    ) {
+        if node.style.opacity <= 0.001 {
+            return;
+        }
+        // Own shadows always paint OUTSIDE this node's clip box.
+        for sh in &node.style.shadows {
+            if sh.color.a > 0.0 {
+                let pad = (sh.blur.max(0.0) * 1.5).ceil() + 3.0;
+                *out_l = out_l.max((pad - sh.dx - in_l).max(0.0));
+                *out_r = out_r.max((pad + sh.dx - in_r).max(0.0));
+                *out_t = out_t.max((pad - sh.dy - in_t).max(0.0));
+                *out_b = out_b.max((pad + sh.dy - in_b).max(0.0));
+            }
+        }
+        if node.style.clip {
+            return;
+        }
+        match &node.kind {
+            UiKind::Container { children, .. } => {
+                let p = node.style.padding;
+                for ch in children {
+                    let (cl, cr, ct, cb) = if ch.style.position_absolute
+                        || ch.style.margin.left < 0.0
+                        || ch.style.margin.right < 0.0
+                        || ch.style.margin.top < 0.0
+                        || ch.style.margin.bottom < 0.0
+                    {
+                        (0.0, 0.0, 0.0, 0.0)
+                    } else {
+                        (
+                            in_l + p.left.max(0.0) + ch.style.margin.left,
+                            in_r + p.right.max(0.0) + ch.style.margin.right,
+                            in_t + p.top.max(0.0) + ch.style.margin.top,
+                            in_b + p.bottom.max(0.0) + ch.style.margin.bottom,
+                        )
+                    };
+                    walk(ch, cl, cr, ct, cb, out_l, out_r, out_t, out_b);
+                }
+            }
+            UiKind::Dot {
+                glow_color: Some(c),
+                glow_radius,
+                ..
+            } if c.a > 0.0 && *glow_radius > 0.0 => {
+                let pad = glow_radius.ceil() + 1.0;
+                *out_l = out_l.max((pad - in_l).max(0.0));
+                *out_r = out_r.max((pad - in_r).max(0.0));
+                *out_t = out_t.max((pad - in_t).max(0.0));
+                *out_b = out_b.max((pad - in_b).max(0.0));
+            }
+            UiKind::RichLine { spans, .. } => {
+                for sp in spans {
+                    let pad = match sp {
+                        RichSpan::Highlight(s)
+                            if s.glow_color.is_some_and(|c| c.a > 0.0) =>
+                        {
+                            (s.glow_blur.max(0.0) * 1.5).ceil() + 3.0
+                        }
+                        RichSpan::Badge(s) if s.glow_color.is_some_and(|c| c.a > 0.0) => {
+                            (s.glow_blur.max(0.0) * 1.5).ceil() + 3.0
+                        }
+                        RichSpan::Dot(s)
+                            if s.glow_color.is_some_and(|c| c.a > 0.0) && s.glow_blur > 0.0 =>
+                        {
+                            s.glow_blur.ceil() + 1.0
+                        }
+                        _ => 0.0,
+                    };
+                    if pad > 0.0 {
+                        *out_l = out_l.max((pad - in_l).max(0.0));
+                        *out_r = out_r.max((pad - in_r).max(0.0));
+                        *out_t = out_t.max((pad - in_t).max(0.0));
+                        *out_b = out_b.max((pad - in_b).max(0.0));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let (mut l, mut r, mut t, mut b) = (0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32);
+    walk(root, 0.0, 0.0, 0.0, 0.0, &mut l, &mut r, &mut t, &mut b);
+    crate::stage::SurfaceBleed::new(
+        l.max(r).ceil().min(MAX_UI_SURFACE_BLEED),
+        t.max(b).ceil().min(MAX_UI_SURFACE_BLEED),
+    )
+}
+
+/// Computes `taffy` flexbox layout for `root` across `(width, height)` and renders
+/// the entire tree translated by `(origin_x, origin_y)` onto `canvas`.
+pub fn render_ui_tree_in_rect(
+    root: &UiNode,
+    canvas: &mut Canvas2D,
+    origin_x: f32,
+    origin_y: f32,
+    width: f32,
+    height: f32,
+) {
     let mut tree: TaffyTree<&UiNode> = TaffyTree::new();
     let laid_root = build_taffy_tree(&mut tree, root, false);
 
     let available = Size {
-        width: AvailableSpace::Definite(logical_w),
-        height: AvailableSpace::Definite(logical_h),
+        width: AvailableSpace::Definite(width.max(1.0)),
+        height: AvailableSpace::Definite(height.max(1.0)),
     };
     let canvas_ref: &Canvas2D = canvas;
     tree.compute_layout_with_measure(
@@ -2344,7 +2454,18 @@ pub fn render_ui_tree(root: &UiNode, canvas: &mut Canvas2D) {
     )
     .expect("taffy layout computation failed");
 
+    canvas.save();
+    if origin_x != 0.0 || origin_y != 0.0 {
+        canvas.translate(origin_x, origin_y);
+    }
     render_laid_out(&tree, &laid_root, canvas);
+    canvas.restore();
+}
+
+/// Computes `taffy` flexbox layout for `root` across `canvas`'s logical bounds and renders
+/// the entire tree in painter's order onto `canvas`.
+pub fn render_ui_tree(root: &UiNode, canvas: &mut Canvas2D) {
+    render_ui_tree_in_rect(root, canvas, 0.0, 0.0, canvas.width(), canvas.height());
 }
 
 fn draw_linear_gradient_bg(

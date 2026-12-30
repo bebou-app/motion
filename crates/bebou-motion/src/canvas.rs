@@ -816,7 +816,16 @@ impl Canvas2D {
         }
         let scale = self.dpr.max(0.25);
         let sigma = (blur_radius.max(0.0) * 0.5) * scale;
-        let pad_px = (sigma * 3.0).ceil().max(2.0) as usize;
+        // Exact variance-matching radius for 3 passes of box blur of width (2r + 1).
+        let box_r = if sigma >= 0.5 {
+            let w_ideal = (4.0 * sigma * sigma + 1.0).sqrt();
+            (((w_ideal - 1.0) * 0.5).round() as usize).max(1)
+        } else {
+            0
+        };
+        // Guarantee full 3-pass blur support stays strictly inside the offscreen buffer
+        // so `SpreadMode::Pad` never leaks non-zero alpha onto the perimeter.
+        let pad_px = (box_r * 3 + 2).max((sigma * 3.0).ceil() as usize).max(2);
         let inner_w = (w * scale).ceil().max(1.0) as usize;
         let inner_h = (h * scale).ceil().max(1.0) as usize;
         let buf_w = inner_w + pad_px * 2;
@@ -843,10 +852,7 @@ impl Canvas2D {
         // Blur only the alpha channel in place using 3 box-blur passes.
         let data = tmp.data_mut();
         let mut alpha_buf: Vec<u8> = data.chunks_exact(4).map(|p| p[3]).collect();
-        if sigma >= 0.5 {
-            // Exact variance-matching radius for 3 passes of box blur of width (2r + 1).
-            let w_ideal = (4.0 * sigma * sigma + 1.0).sqrt();
-            let box_r = (((w_ideal - 1.0) * 0.5).round() as usize).max(1);
+        if box_r >= 1 {
             let mut scratch = vec![0_u8; alpha_buf.len()];
             for _ in 0..3 {
                 box_blur_h(&alpha_buf, &mut scratch, buf_w, buf_h, box_r);

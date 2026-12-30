@@ -100,12 +100,52 @@ impl Default for StudioFloorOptions {
     }
 }
 
+/// Symmetric logical surface padding `(x, y)` added around a rasterized node & 3D quad
+/// so soft drop shadows and glows never clip at the surface perimeter while preserving
+/// logical `node.width`/`node.height` for layout helpers (`row`/`stack`/`align_to`) and
+/// analytical `StudioFloor` shadow casters.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct SurfaceBleed {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl SurfaceBleed {
+    pub const ZERO: Self = Self { x: 0.0, y: 0.0 };
+
+    #[inline]
+    pub const fn new(x: f32, y: f32) -> Self {
+        Self { x, y }
+    }
+
+    #[inline]
+    pub fn is_zero(self) -> bool {
+        self.x <= 0.0 && self.y <= 0.0
+    }
+
+    #[inline]
+    pub fn horizontal(self) -> f32 {
+        self.x.max(0.0) * 2.0
+    }
+
+    #[inline]
+    pub fn vertical(self) -> f32 {
+        self.y.max(0.0) * 2.0
+    }
+}
+
 /// Pluggable rendering & GPU-packing payload attached to a [`Node3D`].
 pub trait NodeContent: Send + Sync + Any {
     fn kind_name(&self) -> &'static str;
 
     fn special_gpu(&self) -> SpecialGpuKind {
         SpecialGpuKind::StandardQuad
+    }
+
+    /// Optional extra symmetric logical margin around the rasterized surface & 3D quad
+    /// for unclipped drop shadows and glows.
+    fn surface_bleed(&self, _node: &Node3D, _t: f64, _use_live: bool) -> SurfaceBleed {
+        SurfaceBleed::ZERO
     }
 
     fn extra_props(&self) -> Vec<Arc<dyn AnyProp>> {

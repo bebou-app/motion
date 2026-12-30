@@ -239,9 +239,9 @@ fn traceInsideSlab(
     return SlabExit(pStart, n0, 0.5, false);
   }
   var tPrev = 0.0;
-  var t = max(-d0 * 0.88, 0.45);
+  var t = max(-d0 * 0.88, 0.18);
   var exited = false;
-  for (var i: i32 = 0; i < 24; i = i + 1) {
+  for (var i: i32 = 0; i < 28; i = i + 1) {
     let p = pStart + dir * t;
     let d = sdLiquidSlab(p, halfW, halfH, halfD, cornerR, bevel, cushion);
     if (d >= 0.0) {
@@ -249,7 +249,7 @@ fn traceInsideSlab(
       break;
     }
     tPrev = t;
-    t = t + max(-d * 0.88, 0.45);
+    t = t + max(-d * 0.88, 0.18);
     if (t > maxTravel) {
       break;
     }
@@ -318,8 +318,9 @@ fn traceSlabRay(
 
   var dirIn = rdInRaw / rdInLen;
   let dFront = max(sdLiquidSlab(pFront, halfW, halfH, halfD, cornerR, bevel, cushion), 0.0);
-  let epsEnter = max(0.75, min(bevel * 0.09, halfD * 0.06));
-  var pCur = pFront - nFront * (dFront + 0.65) + dirIn * epsEnter;
+  let ndvEnter = clamp(dot(-rdLocal, nFront), 0.0, 1.0);
+  let epsEnter = max(0.35, min(bevel * 0.07, halfD * 0.05)) * (0.25 + 0.75 * ndvEnter);
+  var pCur = pFront - nFront * (dFront + 0.42) + dirIn * epsEnter;
 
   var totalPath = epsEnter;
   var tirEnergy = 0.0;
@@ -335,10 +336,12 @@ fn traceSlabRay(
     let seg = traceInsideSlab(pCur, dirIn, halfW, halfH, halfD, cornerR, bevel, cushion);
     totalPath = totalPath + seg.dist;
     if (!seg.hit && b == 0) {
-      // Grazing silhouette anti-alias pixel outside solid volume: blend cleanly into studio rim
+      // Grazing silhouette anti-alias pixel outside solid volume: blend smoothly into local
+      // backdrop instead of snapping to bright studioGlassEnv (avoids 1px dashed rim artifacts).
       let reflWorld = safeNormalize((u.model * vec4<f32>(reflect(rdLocal, nFront), 0.0)).xyz);
       let envCol = studioGlassEnv(reflWorld, bgCenterCol, accentCol);
-      return RayTraceResult(vec2<f32>(0.5, 0.5), 0.0, envCol, max(totalPath, halfD), 0.22, 0.72);
+      let softRim = mix(bgCenterCol, envCol, 0.22);
+      return RayTraceResult(vec2<f32>(0.5, 0.5), 0.0, softRim, max(totalPath, halfD), 0.0, 0.16);
     }
 
     let nInward = select(-seg.nExit, seg.nExit, dot(dirIn, seg.nExit) < 0.0);
@@ -457,13 +460,13 @@ fn fs_glass(inp: VsOut) -> @location(0) vec4<f32> {
     discard;
   }
 
-  // Analytical sphere trace (max 40 steps, hit threshold 0.15 world units)
+  // Analytical sphere trace (max 56 steps, tight 0.03 hit threshold for smooth grazing rims)
   var t = max(0.0, tEnter);
   var hit = false;
   var minDist = 1e6;
   var tClosest = t;
 
-  for (var i: i32 = 0; i < 40; i = i + 1) {
+  for (var i: i32 = 0; i < 56; i = i + 1) {
     if (t > tExit) {
       break;
     }
@@ -473,21 +476,23 @@ fn fs_glass(inp: VsOut) -> @location(0) vec4<f32> {
       minDist = d;
       tClosest = t;
     }
-    if (d < 0.15) {
+    if (d < 0.03) {
       hit = true;
       break;
     }
     t = t + d * 0.88;
   }
 
-  if (!hit && minDist > 1.35) {
+  if (!hit && minDist > 1.25) {
     discard;
   }
 
-  let edgeAA = select(1.0 - smoothstep(0.0, 1.35, minDist), 1.0, hit);
+  // C1-continuous silhouette anti-aliasing across the d = 0.03 hit threshold.
+  let edgeAA = select(1.0 - smoothstep(0.03, 1.25, minDist), 1.0, hit);
   if (edgeAA <= 1e-4) {
     discard;
   }
+  let silAtten = select(edgeAA * edgeAA, 1.0, hit);
 
   let pLocal = ro + rd * select(tClosest, t, hit);
   let nLocal = calcSlabNormal(pLocal, halfW, halfH, halfD, cornerR, bevel, cushion);
@@ -789,6 +794,21 @@ fn fs_glass(inp: VsOut) -> @location(0) vec4<f32> {
         avgPathRatio = clamp((ptPathAcc * invSamples) / max(2.0 * halfD, 1.0), 0.25, 4.5);
         tirCaustic = ptTirAcc * invSamples;
       }
+
+      // C1-continuous grazing silhouette envelope: as camera rays approach tangent incidence
+      // along the outermost 1-2px of a 3D bevel, internal chord length collapses to ~0 and
+      // discrete multi-bounce TIR / Cauchy bands would otherwise alias into 1px stippled dashes.
+      // Smoothly cross-fade the outermost tangent skirt into analytical normal refraction.
+      let ndvLocal = clamp(dot(-rd, nFront), 0.0, 1.0);
+      let hitTrust = 1.0 - smoothstep(0.02, 0.22, minDist);
+      let interiorTrust = smoothstep(0.08, 0.36, ndvLocal) * hitTrust;
+      if (interiorTrust < 0.999) {
+        let gShift = vec2<f32>(-N.x, N.y) * (ior - 1.0) * refrStrength * (0.045 + bevelMask * 0.125);
+        let grazingCol = textureSampleLevel(refractTex, samp, clamp(inp.uv + gShift, uvMin, uvMax), 0.0).rgb;
+        refrCol = mix(grazingCol, refrCol, interiorTrust);
+        tirCaustic = tirCaustic * interiorTrust;
+        avgPathRatio = mix(1.0, avgPathRatio, interiorTrust);
+      }
     }
   }
 
@@ -1078,6 +1098,9 @@ fn fs_glass(inp: VsOut) -> @location(0) vec4<f32> {
         vec3<f32>(0.98, 0.97, 0.96) * (s1 * (0.04 + bevelMask * 0.34) + topLightBevel * 0.22);
     }
 
+    // Attenuate specular highlights on sub-pixel grazing miss pixels so outer rims stay smooth.
+    let specFinal = specOverlay * silAtten;
+
     // Composite etched front/back artwork (horizontally un-mirrored on back face for 180deg flipTo)
     if (abs(nLocal.z) > 0.15) {
       let recess = select(8.0, 2.0, specimenMode > 0.5);
@@ -1090,15 +1113,15 @@ fn fs_glass(inp: VsOut) -> @location(0) vec4<f32> {
         let lblA = clamp(lbl.a * frontMask, 0.0, 1.0);
         if (specimenMode > 0.5) {
           // Keep specimen labels razor-crisp on both bright metals and dark glass
-          finalCol = (bodyCol + specOverlay * 0.88) * (1.0 - lblA) + lbl.rgb * frontMask + specOverlay * 0.12;
+          finalCol = (bodyCol + specFinal * 0.88) * (1.0 - lblA) + lbl.rgb * frontMask + specFinal * 0.12;
         } else {
-          finalCol = bodyCol * (1.0 - lblA * 0.92) + lbl.rgb * frontMask + specOverlay;
+          finalCol = bodyCol * (1.0 - lblA * 0.92) + lbl.rgb * frontMask + specFinal;
         }
       } else {
-        finalCol = bodyCol + specOverlay;
+        finalCol = bodyCol + specFinal;
       }
     } else {
-      finalCol = bodyCol + specOverlay;
+      finalCol = bodyCol + specFinal;
     }
   }
 

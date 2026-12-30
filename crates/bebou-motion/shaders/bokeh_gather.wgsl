@@ -17,6 +17,8 @@ struct BokehUniforms {
   b7: vec4<f32>,
   // b8: (maxNearCoc, maxFarCoc, tileMaskW, tileMaskH)
   b8: vec4<f32>,
+  b9: vec4<f32>,
+  b10: vec4<f32>,
 };
 
 struct VsOut {

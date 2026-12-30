@@ -36,7 +36,7 @@ use crate::canvas::Canvas2D;
 use crate::gpu::pipelines::MAX_SHADOW_CASTERS;
 use crate::looks::Look;
 use crate::math::{Color, Mat4, Vec3, srgb_to_linear};
-use crate::stage::{Node3D, SpecialGpuKind, Stage};
+use crate::stage::{Node3D, SpecialGpuKind, Stage, SurfaceBleed};
 
 /// Number of in-flight async GPU readback staging buffers.
 pub const RING_SLOTS: usize = 3;
@@ -138,6 +138,7 @@ struct FlattenedNode {
     view_depth: f32,
     width: f32,
     height: f32,
+    bleed: SurfaceBleed,
     emissive: f32,
     bloom_boost: f32,
     render_order: i32,
@@ -148,6 +149,18 @@ struct FlattenedNode {
     glass_rim_specular: f32,
     oled_intensity: f32,
     oled_pitch: f32,
+}
+
+impl FlattenedNode {
+    #[inline]
+    fn surf_w(&self) -> f32 {
+        self.width + self.bleed.horizontal()
+    }
+
+    #[inline]
+    fn surf_h(&self) -> f32 {
+        self.height + self.bleed.vertical()
+    }
 }
 
 struct NodeGpuCacheEntry {
@@ -171,6 +184,7 @@ struct NodeGpuCacheEntry {
     down_bgs: Vec<BindGroup>,
     glass_uniform_buf: Option<Buffer>,
     glass_bg: Option<BindGroup>,
+    glass_coc_bg: Option<BindGroup>,
     glass_refract_gen: u64,
 }
 
@@ -187,6 +201,7 @@ struct DitherWaveGpuCacheEntry {
     after_view: TextureView,
     uniform_buf: Buffer,
     bind_group: BindGroup,
+    coc_bg: BindGroup,
 }
 
 struct LightRibbonGpuCacheEntry {
@@ -299,7 +314,7 @@ pub struct GpuStage3D {
     adapter_info: AdapterInfo,
     device: Device,
     queue: Queue,
-    pipes: StagePipelines,
+    pipes: std::sync::Arc<StagePipelines>,
 
     out_w: u32,
     out_h: u32,
@@ -346,6 +361,22 @@ pub struct GpuStage3D {
 
     readback_slots: [ReadbackSlot; RING_SLOTS],
     frame_counter: u32,
+    last_bokeh_ran: bool,
+    last_bokeh_bounds: (f32, f32),
+}
+
+/// Direct multi-buffer GPU readback snapshot for deterministic visual oracle tests.
+#[doc(hidden)]
+pub struct GpuFrameOracle {
+    pub width: u32,
+    pub height: u32,
+    pub hdr_width: u32,
+    pub hdr_height: u32,
+    pub rgba8: Vec<u8>,
+    pub hdr_f32: Vec<[f32; 4]>,
+    pub coc_f32: Option<Vec<[f32; 4]>>,
+    pub bokeh_ran: bool,
+    pub bokeh_bounds: (f32, f32),
 }
 
 impl GpuStage3D {
@@ -363,11 +394,25 @@ impl GpuStage3D {
         width: u32,
         height: u32,
     ) -> Result<Self> {
+        let pipes = std::sync::Arc::new(StagePipelines::new(&device));
+        Self::from_shared(adapter_info, device, queue, pipes, width, height)
+    }
+
+    /// Creates a `GpuStage3D` reusing an already-compiled `Arc<StagePipelines>` (amortizes
+    /// WGSL->Metal pipeline compilation across pooled test renderers).
+    #[doc(hidden)]
+    pub fn from_shared(
+        adapter_info: AdapterInfo,
+        device: Device,
+        queue: Queue,
+        pipes: std::sync::Arc<StagePipelines>,
+        width: u32,
+        height: u32,
+    ) -> Result<Self> {
         let out_w = width.max(2);
         let out_h = height.max(2);
         let max_texture_dim = device.limits().max_texture_dimension_2d.min(4096).max(256);
 
-        let pipes = StagePipelines::new(&device);
         let (out_t0, out_v0) = create_out_target(&device, out_w, out_h);
         let (out_t1, out_v1) = create_out_target(&device, out_w, out_h);
         let (out_t2, out_v2) = create_out_target(&device, out_w, out_h);
@@ -496,7 +541,27 @@ impl GpuStage3D {
             ribbon_cache: FxHashMap::default(),
             readback_slots,
             frame_counter: 0,
+            last_bokeh_ran: false,
+            last_bokeh_bounds: (0.0, 0.0),
         })
+    }
+
+    /// Clears per-node GPU texture/uniform caches and resets the frame counter while keeping
+    /// compiled Metal pipelines and render targets warm (used by pooled visual tests).
+    #[doc(hidden)]
+    pub fn clear_node_caches(&mut self) {
+        self.flush_all_slots();
+        self.node_cache.clear();
+        self.dither_cache.clear();
+        self.ribbon_cache.clear();
+        self.frame_counter = 0;
+        self.last_bokeh_ran = false;
+        self.last_bokeh_bounds = (0.0, 0.0);
+    }
+
+    #[doc(hidden)]
+    pub fn shared_pipelines(&self) -> std::sync::Arc<StagePipelines> {
+        std::sync::Arc::clone(&self.pipes)
     }
 
     #[inline]
@@ -711,7 +776,9 @@ impl GpuStage3D {
             "bokeh.coc",
             w,
             h,
-            TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+            TextureUsages::RENDER_ATTACHMENT
+                | TextureUsages::TEXTURE_BINDING
+                | TextureUsages::COPY_SRC,
         );
         let (tile_mask_tex, tile_mask_view) =
             make_rt("bokeh.tile_mask16", tile16_w, tile16_h, cs_rw);
@@ -908,6 +975,208 @@ impl GpuStage3D {
         Ok(out)
     }
 
+    /// Renders `stage` and reads back `out_textures[0]` (RGBA8), `hdr_tex` (`Rgba16Float` -> f32),
+    /// and (when bokeh ran) `bokeh.coc_tex` (`Rgba16Float` -> f32) in a single GPU submission.
+    #[doc(hidden)]
+    pub fn render_frame_oracle(
+        &mut self,
+        stage: &mut Stage,
+        t: f64,
+        prev_t: Option<f64>,
+        frame_idx: u32,
+    ) -> Result<GpuFrameOracle> {
+        self.flush_all_slots();
+        let (mut encoder, _cpu_ms, _t0) = self.encode_frame(0, stage, t, prev_t, frame_idx)?;
+
+        let out_w = self.out_w;
+        let out_h = self.out_h;
+        let hdr_w = self.hdr_w;
+        let hdr_h = self.hdr_h;
+        let bokeh_ran = self.last_bokeh_ran;
+        let bokeh_bounds = self.last_bokeh_bounds;
+
+        let out_unpadded = out_w * 4;
+        let out_padded = align_up(out_unpadded, COPY_BYTES_PER_ROW_ALIGNMENT);
+        let out_buf = self.device.create_buffer(&BufferDescriptor {
+            label: Some("oracle.out.readback"),
+            size: (out_padded as u64) * (out_h as u64),
+            usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            TexelCopyTextureInfo {
+                texture: &self.out_textures[0],
+                mip_level: 0,
+                origin: Origin3d::ZERO,
+                aspect: TextureAspect::All,
+            },
+            TexelCopyBufferInfo {
+                buffer: &out_buf,
+                layout: TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(out_padded),
+                    rows_per_image: Some(out_h),
+                },
+            },
+            Extent3d {
+                width: out_w,
+                height: out_h,
+                depth_or_array_layers: 1,
+            },
+        );
+
+        let f16_unpadded = hdr_w * 8;
+        let f16_padded = align_up(f16_unpadded, COPY_BYTES_PER_ROW_ALIGNMENT);
+        let hdr_buf = self.device.create_buffer(&BufferDescriptor {
+            label: Some("oracle.hdr.readback"),
+            size: (f16_padded as u64) * (hdr_h as u64),
+            usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            TexelCopyTextureInfo {
+                texture: &self.hdr_tex,
+                mip_level: 0,
+                origin: Origin3d::ZERO,
+                aspect: TextureAspect::All,
+            },
+            TexelCopyBufferInfo {
+                buffer: &hdr_buf,
+                layout: TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(f16_padded),
+                    rows_per_image: Some(hdr_h),
+                },
+            },
+            Extent3d {
+                width: hdr_w,
+                height: hdr_h,
+                depth_or_array_layers: 1,
+            },
+        );
+
+        let coc_buf = if bokeh_ran
+            && let Some(b) = self.bokeh.as_ref()
+            && b.w == hdr_w
+            && b.h == hdr_h
+        {
+            let buf = self.device.create_buffer(&BufferDescriptor {
+                label: Some("oracle.coc.readback"),
+                size: (f16_padded as u64) * (hdr_h as u64),
+                usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            encoder.copy_texture_to_buffer(
+                TexelCopyTextureInfo {
+                    texture: &b.coc_tex,
+                    mip_level: 0,
+                    origin: Origin3d::ZERO,
+                    aspect: TextureAspect::All,
+                },
+                TexelCopyBufferInfo {
+                    buffer: &buf,
+                    layout: TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(f16_padded),
+                        rows_per_image: Some(hdr_h),
+                    },
+                },
+                Extent3d {
+                    width: hdr_w,
+                    height: hdr_h,
+                    depth_or_array_layers: 1,
+                },
+            );
+            Some(buf)
+        } else {
+            None
+        };
+
+        let sub = self.queue.submit(std::iter::once(encoder.finish()));
+        let (tx_out, rx_out) = crossbeam_channel::bounded(1);
+        out_buf.slice(..).map_async(MapMode::Read, move |r| {
+            let _ = tx_out.send(r);
+        });
+        let (tx_hdr, rx_hdr) = crossbeam_channel::bounded(1);
+        hdr_buf.slice(..).map_async(MapMode::Read, move |r| {
+            let _ = tx_hdr.send(r);
+        });
+        let rx_coc = coc_buf.as_ref().map(|buf| {
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            buf.slice(..).map_async(MapMode::Read, move |r| {
+                let _ = tx.send(r);
+            });
+            rx
+        });
+
+        self.device
+            .poll(Maintain::WaitForSubmissionIndex(sub));
+        rx_out
+            .recv()
+            .context("oracle out map recv")?
+            .context("oracle out map")?;
+        rx_hdr
+            .recv()
+            .context("oracle hdr map recv")?
+            .context("oracle hdr map")?;
+        if let Some(rx) = rx_coc {
+            rx.recv()
+                .context("oracle coc map recv")?
+                .context("oracle coc map")?;
+        }
+
+        let rgba8 = {
+            let mapped = out_buf.slice(..).get_mapped_range();
+            let mut out = vec![0_u8; (out_unpadded as usize) * (out_h as usize)];
+            for row in 0..(out_h as usize) {
+                let src = row * (out_padded as usize);
+                let dst = row * (out_unpadded as usize);
+                out[dst..dst + (out_unpadded as usize)]
+                    .copy_from_slice(&mapped[src..src + (out_unpadded as usize)]);
+            }
+            out
+        };
+        out_buf.unmap();
+
+        let unpack_f16 = |buf: &Buffer| -> Vec<[f32; 4]> {
+            let mapped = buf.slice(..).get_mapped_range();
+            let mut out = Vec::with_capacity((hdr_w as usize) * (hdr_h as usize));
+            for row in 0..(hdr_h as usize) {
+                let row_off = row * (f16_padded as usize);
+                for x in 0..(hdr_w as usize) {
+                    let p = row_off + x * 8;
+                    let r = f16_to_f32(u16::from_le_bytes([mapped[p], mapped[p + 1]]));
+                    let g = f16_to_f32(u16::from_le_bytes([mapped[p + 2], mapped[p + 3]]));
+                    let b = f16_to_f32(u16::from_le_bytes([mapped[p + 4], mapped[p + 5]]));
+                    let a = f16_to_f32(u16::from_le_bytes([mapped[p + 6], mapped[p + 7]]));
+                    out.push([r, g, b, a]);
+                }
+            }
+            out
+        };
+
+        let hdr_f32 = unpack_f16(&hdr_buf);
+        hdr_buf.unmap();
+
+        let coc_f32 = coc_buf.map(|buf| {
+            let v = unpack_f16(&buf);
+            buf.unmap();
+            v
+        });
+
+        Ok(GpuFrameOracle {
+            width: out_w,
+            height: out_h,
+            hdr_width: hdr_w,
+            hdr_height: hdr_h,
+            rgba8,
+            hdr_f32,
+            coc_f32,
+            bokeh_ran,
+            bokeh_bounds,
+        })
+    }
+
     /// Renders `stage` at time `t` directly into `out_textures[0]` and submits the command buffer
     /// without staging readback or `MAP_READ` (zero-copy path for VideoToolbox / `IOSurface`).
     pub fn render_to_out_texture(
@@ -1097,18 +1366,22 @@ impl GpuStage3D {
             }
         }
 
-        // Split stylized stage items vs unshaded `stylize: false` overlay items.
+        // Split stylized stage items vs unshaded `stylize: false` StandardQuad overlay items.
+        // Special GPU nodes (LiquidGlass, DitherWave, LightRibbon) remain in `stage_indices`
+        // so setting `stylize: false` on them never silently drops them in the sRGB overlay pass.
         let stage_indices: Vec<usize> = items
             .iter()
             .enumerate()
-            .filter(|(_, it)| !is_stylized || it.stylize)
+            .filter(|(_, it)| {
+                !is_stylized || it.stylize || it.kind != SpecialGpuKind::StandardQuad
+            })
             .map(|(i, _)| i)
             .collect();
         let overlay_indices: Vec<usize> = if is_stylized {
             items
                 .iter()
                 .enumerate()
-                .filter(|(_, it)| !it.stylize)
+                .filter(|(_, it)| !it.stylize && it.kind == SpecialGpuKind::StandardQuad)
                 .map(|(i, _)| i)
                 .collect()
         } else {
@@ -1292,9 +1565,26 @@ impl GpuStage3D {
                         }));
                         cache.glass_refract_gen = refract_gen;
                     }
+                    if cache.glass_coc_bg.is_none() {
+                        cache.glass_coc_bg =
+                            Some(self.device.create_bind_group(&BindGroupDescriptor {
+                                label: Some("liquid_glass.coc.bg"),
+                                layout: &self.pipes.bokeh_coc_glass_bgl,
+                                entries: &[
+                                    BindGroupEntry {
+                                        binding: 0,
+                                        resource: glass_buf.as_entire_binding(),
+                                    },
+                                    BindGroupEntry {
+                                        binding: 1,
+                                        resource: self.bokeh_far_buf.as_entire_binding(),
+                                    },
+                                ],
+                            }));
+                    }
                     let inv_model = item.world_matrix.invert();
                     let em_gain = 1.0 + item.emissive + item.bloom_boost * 0.85;
-                    if let Some(data) = item.node.content().pack_liquid_glass(
+                    if let Some(mut data) = item.node.content().pack_liquid_glass(
                         &item.node,
                         &inv_vp,
                         &vp,
@@ -1307,6 +1597,8 @@ impl GpuStage3D {
                         false,
                     ) {
                         let _ = em_gain; // NodeContent::pack_liquid_glass embeds node emissive/gain.
+                        // Inherit parent Group3D world opacity.
+                        data[61] = item.world_opacity;
                         self.queue
                             .write_buffer(glass_buf, 0, bytemuck::cast_slice(&data));
                     }
@@ -1409,7 +1701,9 @@ impl GpuStage3D {
         }
 
         // Pass Group 2: Analytical Multi-Scale Cell-Pyramid Bokeh with exact depth bounds
-        // and 20x20 tile occupancy mask for zero-approximation pass & gather culling.
+        // and 16x16 tile occupancy mask for zero-approximation pass & gather culling.
+        self.last_bokeh_ran = false;
+        self.last_bokeh_bounds = (0.0, 0.0);
         if aperture > 0.001 {
             let effective_bokeh = stage.camera.effective_bokeh(Some(t));
             let resolved_bokeh = effective_bokeh.resolved();
@@ -1423,12 +1717,15 @@ impl GpuStage3D {
                 resolved_bokeh.scale,
                 resolved_bokeh.max_radius,
                 target_h,
+                t,
             );
+            self.last_bokeh_bounds = (max_near_coc, max_far_coc);
             let run_near = max_near_coc > 0.75;
             let run_far = max_far_coc > 0.75;
             let run_coarse = max_near_coc >= 17.0 || max_far_coc >= 17.0;
 
             if run_near || run_far {
+                self.last_bokeh_ran = true;
                 self.ensure_bokeh_targets(target_w, target_h);
                 let u_far = pack_bokeh_uniforms_with_bounds(
                     &effective_bokeh,
@@ -1438,7 +1735,8 @@ impl GpuStage3D {
                     1.0,
                     max_near_coc,
                     max_far_coc,
-                );
+                )
+                .with_scene_context(bg_lin, focus_dist, aperture, near_plane);
                 let u_near = pack_bokeh_uniforms_with_bounds(
                     &effective_bokeh,
                     target_w,
@@ -1447,14 +1745,15 @@ impl GpuStage3D {
                     0.0,
                     max_near_coc,
                     max_far_coc,
-                );
+                )
+                .with_scene_context(bg_lin, focus_dist, aperture, near_plane);
                 self.queue
                     .write_buffer(&self.bokeh_far_buf, 0, bytemuck::bytes_of(&u_far));
                 self.queue
                     .write_buffer(&self.bokeh_near_buf, 0, bytemuck::bytes_of(&u_near));
 
                 let b = self.bokeh.as_ref().unwrap();
-                // 2a: CoC pass
+                // 2a: CoC pass (StandardQuad + LiquidGlass + DitherWave in exact painter's order)
                 {
                     let mut coc_pass = encoder.begin_render_pass(&RenderPassDescriptor {
                         label: Some("bokeh.coc"),
@@ -1475,15 +1774,57 @@ impl GpuStage3D {
                         timestamp_writes: None,
                         occlusion_query_set: None,
                     });
-                    coc_pass.set_pipeline(&self.pipes.bokeh_coc);
+                    let mut active_coc_pipe: u8 = 0; // 1=quad, 2=glass, 3=dither_wave
                     for &idx in &stage_indices {
                         let item = &items[idx];
-                        if item.kind != SpecialGpuKind::StandardQuad {
-                            continue;
-                        }
-                        if let Some(cache) = self.node_cache.get(&item.uid) {
-                            coc_pass.set_bind_group(0, &cache.coc_bg, &[]);
-                            coc_pass.draw(0..6, 0..1);
+                        match item.kind {
+                            SpecialGpuKind::StandardQuad => {
+                                if let Some(cache) = self.node_cache.get(&item.uid) {
+                                    if active_coc_pipe != 1 {
+                                        coc_pass.set_pipeline(&self.pipes.bokeh_coc);
+                                        coc_pass.set_scissor_rect(0, 0, target_w, target_h);
+                                        active_coc_pipe = 1;
+                                    }
+                                    coc_pass.set_bind_group(0, &cache.coc_bg, &[]);
+                                    coc_pass.draw(0..6, 0..1);
+                                }
+                            }
+                            SpecialGpuKind::LiquidGlass => {
+                                if let Some(cache) = self.node_cache.get(&item.uid)
+                                    && let Some(glass_coc_bg) = &cache.glass_coc_bg
+                                {
+                                    let half_d = item
+                                        .node
+                                        .content()
+                                        .liquid_glass_depth(t, false)
+                                        .max(0.0)
+                                        * 0.5;
+                                    let Some((sx, sy, sw, sh)) = compute_glass_scissor_rect(
+                                        item, &vp, half_d, target_w, target_h,
+                                    ) else {
+                                        continue;
+                                    };
+                                    if active_coc_pipe != 2 {
+                                        coc_pass.set_pipeline(&self.pipes.bokeh_coc_glass);
+                                        active_coc_pipe = 2;
+                                    }
+                                    coc_pass.set_scissor_rect(sx, sy, sw, sh);
+                                    coc_pass.set_bind_group(0, glass_coc_bg, &[]);
+                                    coc_pass.draw(0..3, 0..1);
+                                }
+                            }
+                            SpecialGpuKind::DitherWave => {
+                                if let Some(dw) = self.dither_cache.get(&item.uid) {
+                                    if active_coc_pipe != 3 {
+                                        coc_pass.set_pipeline(&self.pipes.bokeh_coc_dither_wave);
+                                        coc_pass.set_scissor_rect(0, 0, target_w, target_h);
+                                        active_coc_pipe = 3;
+                                    }
+                                    coc_pass.set_bind_group(0, &dw.coc_bg, &[]);
+                                    coc_pass.draw(0..6, 0..1);
+                                }
+                            }
+                            SpecialGpuKind::LightRibbon | SpecialGpuKind::Group => {}
                         }
                     }
                 }
@@ -1768,13 +2109,23 @@ impl GpuStage3D {
                 SpecialGpuKind::StandardQuad | SpecialGpuKind::LiquidGlass => {
                     let content = item.node.content();
                     let hash = content.dirty_hash(&item.node, t, false);
+                    let surf_w = item.surf_w();
+                    let surf_h = item.surf_h();
                     let node_dpr = item.dpr.clamp(1.0, 4.0);
-                    let tex_w = (item.width * node_dpr)
-                        .round()
-                        .clamp(2.0, self.max_texture_dim as f32) as u32;
+                    let max_dim = self.max_texture_dim as f32;
+                    let eff_dpr = node_dpr
+                        .min(max_dim / surf_w.max(1.0))
+                        .min(max_dim / surf_h.max(1.0))
+                        .max(0.25);
+                    let tex_w = (surf_w * eff_dpr).round().clamp(2.0, max_dim) as u32;
+                    let tex_h = (surf_h * eff_dpr).round().clamp(2.0, max_dim) as u32;
 
                     let cache_hit = match (self.node_cache.get(&item.uid), hash) {
-                        (Some(c), Some(h)) if c.hash == Some(h) => true,
+                        (Some(c), Some(h))
+                            if c.hash == Some(h) && c.tex_w == tex_w && c.tex_h == tex_h =>
+                        {
+                            true
+                        }
                         _ => false,
                     };
                     if !cache_hit {
@@ -1782,11 +2133,11 @@ impl GpuStage3D {
                         surface_jobs.push(SurfaceRasterJob {
                             uid: item.uid,
                             node: item.node.clone(),
-                            width: item.width,
-                            height: item.height,
+                            width: surf_w,
+                            height: surf_h,
                             tex_w,
                             hash,
-                            is_direct: true,
+                            is_direct: item.bleed.is_zero(),
                         });
                     }
                 }
@@ -1821,12 +2172,23 @@ impl GpuStage3D {
                 job.node
                     .content()
                     .render_surface(&job.node, &mut canvas, t, false);
-                let rw = canvas.pixel_width().max(2);
-                let rh = canvas.pixel_height().max(2);
-                let rgba = if rw == canvas.pixel_width() && rh == canvas.pixel_height() {
+                let cw = canvas.pixel_width();
+                let ch = canvas.pixel_height();
+                let rw = cw.max(2);
+                let rh = ch.max(2);
+                let rgba = if rw == cw && rh == ch {
                     canvas.into_straight_rgba()
                 } else {
-                    vec![0_u8; (rw as usize) * (rh as usize) * 4]
+                    // Pad 1px thin surfaces (e.g. horizontal/vertical dividers) instead of blanking them.
+                    let src = canvas.into_straight_rgba();
+                    let mut dst = vec![0_u8; (rw as usize) * (rh as usize) * 4];
+                    for y in 0..(ch as usize) {
+                        let s_off = y * (cw as usize) * 4;
+                        let d_off = y * (rw as usize) * 4;
+                        dst[d_off..d_off + (cw as usize) * 4]
+                            .copy_from_slice(&src[s_off..s_off + (cw as usize) * 4]);
+                    }
+                    dst
                 };
                 SurfaceRasterResult {
                     uid: job.uid,
@@ -2084,6 +2446,7 @@ impl GpuStage3D {
                 down_bgs,
                 glass_uniform_buf,
                 glass_bg: None,
+                glass_coc_bg: None,
                 glass_refract_gen: 0,
             },
         );
@@ -2148,6 +2511,20 @@ impl GpuStage3D {
                     },
                 ],
             });
+            let coc_bg = dev.create_bind_group(&BindGroupDescriptor {
+                label: Some("dither_wave.coc.bg"),
+                layout: &self.pipes.bokeh_coc_dither_wave_bgl,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: self.bokeh_far_buf.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 2,
+                        resource: uniform_buf.as_entire_binding(),
+                    },
+                ],
+            });
             DitherWaveGpuCacheEntry {
                 before_hash: None,
                 after_hash: None,
@@ -2161,6 +2538,7 @@ impl GpuStage3D {
                 after_view,
                 uniform_buf,
                 bind_group,
+                coc_bg,
             }
         });
 
@@ -2470,6 +2848,7 @@ fn compute_active_coc_bounds(
     bokeh_scale: f32,
     max_radius_1080: f32,
     target_h: u32,
+    t: f64,
 ) -> (f32, f32) {
     let near_p = near_plane.max(1.0);
     let zf = focus_dist.max(near_p);
@@ -2481,23 +2860,47 @@ fn compute_active_coc_bounds(
     let mut raw_near = 0.0_f32;
     let mut raw_far = 0.0_f32;
 
+    let mut sample_pt = |mv: &Mat4, pt: Vec3| {
+        let vp = mv.transform_point(pt);
+        let z = (-vp[2]).max(near_p);
+        let signed_coc = (((z - zf) / z) * k).clamp(-max_r, max_r);
+        if signed_coc < 0.0 {
+            raw_near = raw_near.max(-signed_coc);
+        } else {
+            raw_far = raw_far.max(signed_coc);
+        }
+    };
+
     for &idx in stage_indices {
         let item = &items[idx];
-        if item.kind != SpecialGpuKind::StandardQuad || item.world_opacity <= 0.015 {
+        if item.world_opacity < 0.08 {
             continue;
         }
-        let mv = view.multiply(&item.world_matrix);
-        let hw = item.width * 0.5;
-        let hh = item.height * 0.5;
-        for (sx, sy) in [(-1.0_f32, -1.0_f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
-            let vp = mv.transform_point(Vec3::new(sx * hw, sy * hh, 0.0));
-            let z = (-vp[2]).max(near_p);
-            let signed_coc = (((z - zf) / z) * k).clamp(-max_r, max_r);
-            if signed_coc < 0.0 {
-                raw_near = raw_near.max(-signed_coc);
-            } else {
-                raw_far = raw_far.max(signed_coc);
+        match item.kind {
+            SpecialGpuKind::StandardQuad | SpecialGpuKind::DitherWave => {
+                let mv = view.multiply(&item.world_matrix);
+                let hw = item.surf_w() * 0.5;
+                let hh = item.surf_h() * 0.5;
+                for (sx, sy) in [(-1.0_f32, -1.0_f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                    sample_pt(&mv, Vec3::new(sx * hw, sy * hh, 0.0));
+                }
             }
+            SpecialGpuKind::LiquidGlass => {
+                let mv = view.multiply(&item.world_matrix);
+                let hw = item.width * 0.5;
+                let hh = item.height * 0.5;
+                let hd = item.node.content().liquid_glass_depth(t, false).max(0.0) * 0.5;
+                let dome = (hd * 0.48).min(hw.min(hh) * 0.11);
+                let hz = hd + dome;
+                for sx in [-1.0_f32, 1.0] {
+                    for sy in [-1.0_f32, 1.0] {
+                        for sz in [-1.0_f32, 1.0] {
+                            sample_pt(&mv, Vec3::new(sx * hw, sy * hh, sz * hz));
+                        }
+                    }
+                }
+            }
+            SpecialGpuKind::LightRibbon | SpecialGpuKind::Group => {}
         }
     }
 
@@ -2612,8 +3015,8 @@ fn write_quad_uniforms(
     data[0..16].copy_from_slice(&curr_mvp.0);
     data[16..32].copy_from_slice(&prev_mvp.0);
     data[32..48].copy_from_slice(&model_view.0);
-    data[48] = item.width * 0.5;
-    data[49] = item.height * 0.5;
+    data[48] = item.surf_w() * 0.5;
+    data[49] = item.surf_h() * 0.5;
     data[50] = item.world_opacity;
     data[51] = emissive_gain;
     data[52] = focus_dist;
@@ -2696,9 +3099,14 @@ fn collect_renderables(
                 } else {
                     node.world_matrix(Some(prev_t))
                 };
+                let bleed = if kind == SpecialGpuKind::StandardQuad {
+                    content.surface_bleed(node, t, use_live)
+                } else {
+                    SurfaceBleed::ZERO
+                };
                 let mv = view.multiply(&world_matrix);
-                let hw = w * 0.5;
-                let hh = h * 0.5;
+                let hw = (w + bleed.horizontal()) * 0.5;
+                let hh = (h + bleed.vertical()) * 0.5;
                 let c0 = mv.transform_point(Vec3::new(-hw, hh, 0.0));
                 let c1 = mv.transform_point(Vec3::new(hw, hh, 0.0));
                 let c2 = mv.transform_point(Vec3::new(hw, -hh, 0.0));
@@ -2749,6 +3157,7 @@ fn collect_renderables(
                         view_depth: -center[2],
                         width: w,
                         height: h,
+                        bleed,
                         emissive: em,
                         bloom_boost: bb,
                         render_order: meta.render_order,
@@ -2808,6 +3217,34 @@ fn collect_renderables(
     });
 
     list
+}
+
+/// Pure-Rust IEEE-754 binary16 -> binary32 decoder preserving subnormals, `±Inf`, and `NaN`
+/// (used by `GpuStage3D::render_frame_oracle` for `Rgba16Float` HDR and CoC readbacks).
+#[inline]
+fn f16_to_f32(bits: u16) -> f32 {
+    let sign = ((bits & 0x8000) as u32) << 16;
+    let exp = ((bits >> 10) & 0x1F) as u32;
+    let frac = (bits & 0x03FF) as u32;
+    let out_bits = if exp == 0 {
+        if frac == 0 {
+            sign
+        } else {
+            let mut m = frac;
+            let mut e: i32 = -14;
+            while (m & 0x0400) == 0 {
+                m <<= 1;
+                e -= 1;
+            }
+            m &= 0x03FF;
+            sign | (((e + 127) as u32) << 23) | (m << 13)
+        }
+    } else if exp == 31 {
+        sign | 0x7F80_0000 | (frac << 13)
+    } else {
+        sign | ((exp + 112) << 23) | (frac << 13)
+    };
+    f32::from_bits(out_bits)
 }
 
 #[cfg(test)]
@@ -2945,7 +3382,7 @@ mod tests {
         let _field = GpuFieldEngine::new(renderer.device());
 
         // Explicitly parse/compile every single embedded WGSL shader module.
-        assert_eq!(ALL_WGSL_SHADERS.len(), 23);
+        assert_eq!(ALL_WGSL_SHADERS.len(), 24);
         for &(name, code) in ALL_WGSL_SHADERS {
             let normalized = pipelines::sanitize_wgsl_for_naga(code);
             let _ = renderer.device().create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -3053,7 +3490,8 @@ mod tests {
         let view = sharp.camera.view_matrix(Some(0.0));
         let items = collect_renderables(&sharp, 0.0, 0.0, &view, false);
         let idxs: Vec<usize> = (0..items.len()).collect();
-        let (n, f) = compute_active_coc_bounds(&items, &idxs, &view, 600.0, 1.2, 10.0, 1.0, 84.0, 180);
+        let (n, f) =
+            compute_active_coc_bounds(&items, &idxs, &view, 600.0, 1.2, 10.0, 1.0, 84.0, 180, 0.0);
         assert_eq!((n, f), (0.0, 0.0));
         let rgba = renderer.render_frame_rgba(&mut sharp, 0.0, None, 0).expect("sharp render");
         assert_eq!(rgba.len(), 320 * 180 * 4);
@@ -3073,8 +3511,9 @@ mod tests {
         );
         let items_far = collect_renderables(&far_only, 0.0, 0.0, &view, false);
         let idxs_far: Vec<usize> = (0..items_far.len()).collect();
-        let (nf, ff) =
-            compute_active_coc_bounds(&items_far, &idxs_far, &view, 600.0, 1.5, 10.0, 1.0, 84.0, 1080);
+        let (nf, ff) = compute_active_coc_bounds(
+            &items_far, &idxs_far, &view, 600.0, 1.5, 10.0, 1.0, 84.0, 1080, 0.0,
+        );
         assert_eq!(nf, 0.0);
         assert!(ff > 17.0, "expected large far CoC, got {ff}");
         let rgba_far = renderer
@@ -3107,6 +3546,7 @@ mod tests {
             1.0,
             84.0,
             1080,
+            0.0,
         );
         assert!(nn > 17.0, "expected large near CoC, got {nn}");
         assert_eq!(fn_, 0.0);
@@ -3141,6 +3581,7 @@ mod tests {
             1.0,
             84.0,
             1080,
+            0.0,
         );
         assert!(nt > 0.75 && ft > 0.75, "expected both sides active, got ({nt}, {ft})");
         let rgba_tilt = renderer

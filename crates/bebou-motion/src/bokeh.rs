@@ -3,8 +3,8 @@
 
 use bytemuck::{Pod, Zeroable};
 
-/// Byte size of [`BokehUniforms`] (`36` floats = `144` bytes, 16-byte aligned).
-pub const BOKEH_UNIFORM_BYTES: usize = 144;
+/// Byte size of [`BokehUniforms`] (`44` floats = `176` bytes, 16-byte aligned).
+pub const BOKEH_UNIFORM_BYTES: usize = 176;
 
 /// Square tile dimension (pixels) for the bokeh occupancy mask.
 ///
@@ -301,7 +301,7 @@ pub fn compute_bokeh_pyramid_layout(full_w: u32, full_h: u32) -> BokehPyramidLay
     }
 }
 
-/// 144-byte uniform buffer matching `BokehUniforms` in `bokeh_*.wgsl`.
+/// 176-byte uniform buffer matching `BokehUniforms` in `bokeh_*.wgsl`.
 ///
 /// Layout:
 /// - `b0`: `(fullW, fullH, maxRadiusPx, blades)`
@@ -313,6 +313,8 @@ pub fn compute_bokeh_pyramid_layout(full_w: u32, full_h: u32) -> BokehPyramidLay
 /// - `b6`: `(o5, w1, h1, w2)`
 /// - `b7`: `(h2, w3, h3, w4)`
 /// - `b8`: `(maxNearCoc, maxFarCoc, tileMaskW, tileMaskH)`
+/// - `b9`: `(stageBgLinR, stageBgLinG, stageBgLinB, 0)`
+/// - `b10`: `(focusDistance, aperture, nearPlane, 0)`
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct BokehUniforms {
@@ -325,6 +327,25 @@ pub struct BokehUniforms {
     pub b6: [f32; 4],
     pub b7: [f32; 4],
     pub b8: [f32; 4],
+    pub b9: [f32; 4],
+    pub b10: [f32; 4],
+}
+
+impl BokehUniforms {
+    /// Attaches linear stage background color and thin-lens camera parameters used by
+    /// `bokeh_composite_compute.wgsl` (non-black near-fringe backdrop) and `bokeh_coc_special.wgsl`.
+    #[inline]
+    pub fn with_scene_context(
+        mut self,
+        bg_lin: [f32; 3],
+        focus_dist: f32,
+        aperture: f32,
+        near_plane: f32,
+    ) -> Self {
+        self.b9 = [bg_lin[0], bg_lin[1], bg_lin[2], 0.0];
+        self.b10 = [focus_dist, aperture, near_plane, 0.0];
+        self
+    }
 }
 
 /// Packs resolved bokeh settings and pyramid layout into a 144-byte [`BokehUniforms`] struct
@@ -413,6 +434,8 @@ pub fn pack_bokeh_uniforms_with_bounds(
             layout.tile_w as f32,
             layout.tile_h as f32,
         ],
+        b9: [0.0; 4],
+        b10: [1000.0, 0.0, 10.0, 0.0],
     }
 }
 
@@ -425,7 +448,7 @@ mod tests {
     #[test]
     fn uniform_struct_size_matches_wgsl() {
         assert_eq!(size_of::<BokehUniforms>(), BOKEH_UNIFORM_BYTES);
-        assert_eq!(size_of::<BokehUniforms>(), 144);
+        assert_eq!(size_of::<BokehUniforms>(), 176);
         assert_eq!(size_of::<BokehUniforms>() % 16, 0);
     }
 
@@ -543,7 +566,7 @@ mod tests {
         assert_eq!(u4k.b8, [220.0, 220.0, 192.0, 108.0]);
 
         let bytes = bytemuck::bytes_of(&u4k);
-        assert_eq!(bytes.len(), 144);
+        assert_eq!(bytes.len(), BOKEH_UNIFORM_BYTES);
         for chunk in bytes.chunks_exact(4) {
             let v = f32::from_ne_bytes(chunk.try_into().unwrap());
             assert!(v.is_finite());

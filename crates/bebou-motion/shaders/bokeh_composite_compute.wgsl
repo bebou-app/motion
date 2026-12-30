@@ -17,6 +17,10 @@ struct BokehUniforms {
   b7: vec4<f32>,
   // b8: (maxNearCoc, maxFarCoc, tileMaskW, tileMaskH)
   b8: vec4<f32>,
+  // b9: (stageBgLinR, stageBgLinG, stageBgLinB, 0)
+  b9: vec4<f32>,
+  // b10: (focusDistance, aperture, nearPlane, 0)
+  b10: vec4<f32>,
 };
 
 fn blurPresence(r: f32) -> f32 {
@@ -381,10 +385,13 @@ fn cs_bokeh_composite(
   let farTotal = l0Far + farL1 + farL2 + cFar;
   let nearTotal = l0Near + nearL1 + nearL2 + cNear;
 
+  let stageBg = max(u.b9.rgb, vec3<f32>(0.0));
   // Far-field layer: energy-conserving physical normalization.
   let farScale = mix(1.0, 0.92, smoothstep(0.65, 0.92, farTotal.a));
   let farAlpha = clamp(farTotal.a / farScale, 0.0, 1.0);
   let farRgb = farTotal.rgb / max(farTotal.a, farScale);
+  // Preserve non-black stage background behind near-field defocused fringes when farAlpha < 1.
+  let farBackdrop = stageBg * (1.0 - farAlpha) + farRgb;
 
   var col = mix(centerHdr * (1.0 - step(0.01, centerCov)), farRgb, farAlpha);
   if (centerCov <= 0.01) {
@@ -393,12 +400,15 @@ fn cs_bokeh_composite(
 
   if (centerCov > 0.01) {
     let sharpW = 1.0 - blurPresence(centerAbsCoc);
+    let sharpCov = sharpW * centerCov;
     if (centerCoc >= 0.0) {
-      let farSurfCov = sharpW * centerCov + farTotal.a;
+      // Occlude far-field bokeh behind in-focus foreground surfaces (sharpCov -> 1 means 0 far bleed).
+      let farOccluded = farTotal * max(0.0, 1.0 - sharpCov);
+      let farSurfCov = sharpCov + farOccluded.a;
       let farSurfScale = mix(1.0, 0.92, smoothstep(0.65, 0.92, farSurfCov));
-      col = (centerHdr * sharpW + farTotal.rgb) / max(farSurfCov, farSurfScale);
+      col = (centerHdr * sharpCov + farOccluded.rgb) / max(farSurfCov, farSurfScale);
     } else {
-      col = farRgb * (1.0 - sharpW * centerCov) + centerHdr * sharpW;
+      col = farBackdrop * (1.0 - sharpCov) + centerHdr * sharpCov;
     }
   }
 
@@ -408,15 +418,16 @@ fn cs_bokeh_composite(
     let nearRgb = nearTotal.rgb / max(nearTotal.a, nearScale);
     if (centerCov > 0.01 && centerCoc < 0.0) {
       let sharpW = 1.0 - blurPresence(centerAbsCoc);
-      let surfCov = sharpW * centerCov + nearTotal.a;
+      let sharpCov = sharpW * centerCov;
+      let surfCov = sharpCov + nearTotal.a;
       let surfScale = mix(1.0, 0.88, smoothstep(0.60, 0.88, surfCov));
       let surfAlpha = clamp(surfCov / surfScale, 0.0, 1.0);
-      let surfPremul = (centerHdr * sharpW + nearTotal.rgb) / max(surfCov, surfScale);
-      col = farRgb * (1.0 - surfAlpha) + surfPremul;
+      let surfPremul = (centerHdr * sharpCov + nearTotal.rgb) / max(surfCov, surfScale);
+      col = farBackdrop * (1.0 - surfAlpha) + surfPremul;
     } else {
       col = col * (1.0 - nearAlpha) + nearRgb;
     }
   }
 
-  textureStore(outTex, pxInt, vec4<f32>(max(col, vec3<f32>(0.0)), 1.0));
+  textureStore(outTex, pxInt, vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(60000.0)), 1.0));
 }

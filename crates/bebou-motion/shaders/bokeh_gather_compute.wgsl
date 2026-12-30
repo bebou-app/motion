@@ -17,6 +17,10 @@ struct BokehUniforms {
   b7: vec4<f32>,
   // b8: (maxNearCoc, maxFarCoc, tileMaskW, tileMaskH)
   b8: vec4<f32>,
+  // b9: (stageBgLinR, stageBgLinG, stageBgLinB, 0)
+  b9: vec4<f32>,
+  // b10: (focusDistance, aperture, nearPlane, 0)
+  b10: vec4<f32>,
 };
 
 fn apertureOutline(offset: vec2<f32>, far: bool, u: BokehUniforms) -> f32 {

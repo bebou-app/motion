@@ -17,6 +17,8 @@ struct BokehUniforms {
   b7: vec4<f32>,
   // b8: (maxNearCoc, maxFarCoc, tileMaskW, tileMaskH)
   b8: vec4<f32>,
+  b9: vec4<f32>,
+  b10: vec4<f32>,
 };
 
 struct VsOut {
@@ -354,16 +356,18 @@ fn fs_bokeh_composite(inp: VsOut) -> @location(0) vec4<f32> {
   // Sharp focal-plane layer (surface with |CoC| < 1.85 px) composites cleanly over far bokeh
   if (centerCov > 0.01) {
     let sharpW = 1.0 - blurPresence(centerAbsCoc);
-    // On a continuous far surface with partial sharp/blur transition, partition-of-unity holds:
-    // sharpW + farTotal.a ≈ 1.0 -> zero dark seam across CoC = 0!
+    let sharpCov = sharpW * centerCov;
+    // Occlude far-field bokeh behind in-focus foreground surfaces while preserving
+    // partition-of-unity across tilted far planes crossing CoC = 0.
     if (centerCoc >= 0.0) {
-      let farSurfCov = sharpW * centerCov + farTotal.a;
+      let farOccluded = farTotal * max(0.0, 1.0 - sharpCov);
+      let farSurfCov = sharpCov + farOccluded.a;
       let farSurfScale = mix(1.0, 0.92, smoothstep(0.65, 0.92, farSurfCov));
-      col = (centerHdr * sharpW + farTotal.rgb) / max(farSurfCov, farSurfScale);
+      col = (centerHdr * sharpCov + farOccluded.rgb) / max(farSurfCov, farSurfScale);
     } else {
-      // On a continuous near surface crossing CoC = 0: sharpW + nearTotal.a ≈ 1.0!
+      // On a continuous near surface crossing CoC = 0: sharpCov + nearTotal.a ≈ 1.0!
       // Keep far background visible behind semi-transparent edges of near discs.
-      col = farRgb * (1.0 - sharpW * centerCov) + centerHdr * sharpW;
+      col = farRgb * (1.0 - sharpCov) + centerHdr * sharpCov;
     }
   }
 
@@ -377,10 +381,11 @@ fn fs_bokeh_composite(inp: VsOut) -> @location(0) vec4<f32> {
     // (sharpW + nearTotal.a ≈ 1) match adjacent void pixels with zero dark pinhole or CoC=0 crease.
     if (centerCov > 0.01 && centerCoc < 0.0) {
       let sharpW = 1.0 - blurPresence(centerAbsCoc);
-      let surfCov = sharpW * centerCov + nearTotal.a;
+      let sharpCov = sharpW * centerCov;
+      let surfCov = sharpCov + nearTotal.a;
       let surfScale = mix(1.0, 0.88, smoothstep(0.60, 0.88, surfCov));
       let surfAlpha = clamp(surfCov / surfScale, 0.0, 1.0);
-      let surfPremul = (centerHdr * sharpW + nearTotal.rgb) / max(surfCov, surfScale);
+      let surfPremul = (centerHdr * sharpCov + nearTotal.rgb) / max(surfCov, surfScale);
       col = farRgb * (1.0 - surfAlpha) + surfPremul;
     } else {
       col = col * (1.0 - nearAlpha) + nearRgb;

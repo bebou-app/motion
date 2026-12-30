@@ -30,6 +30,7 @@ pub const WGSL_LIQUID_GLASS_3D: &str = include_str!("../../shaders/liquid_glass_
 pub const WGSL_DITHER_WAVE_CARD: &str = include_str!("../../shaders/dither_wave_card.wgsl");
 pub const WGSL_LIGHT_RIBBON_3D: &str = include_str!("../../shaders/light_ribbon_3d.wgsl");
 pub const WGSL_BOKEH_COC: &str = include_str!("../../shaders/bokeh_coc.wgsl");
+pub const WGSL_BOKEH_COC_SPECIAL: &str = include_str!("../../shaders/bokeh_coc_special.wgsl");
 pub const WGSL_BOKEH_TILE_MASK: &str = include_str!("../../shaders/bokeh_tile_mask.wgsl");
 pub const WGSL_BOKEH_CELLS: &str = include_str!("../../shaders/bokeh_cells.wgsl");
 pub const WGSL_BOKEH_GATHER: &str = include_str!("../../shaders/bokeh_gather.wgsl");
@@ -49,7 +50,7 @@ pub const WGSL_LOOK_PIXEL: &str = include_str!("../../shaders/look_pixel.wgsl");
 pub const WGSL_GPU_LIGHTING: &str = include_str!("../../shaders/gpu_lighting.wgsl");
 pub const WGSL_GPU_FIELD: &str = include_str!("../../shaders/gpu_field.wgsl");
 
-/// Table of all 23 embedded WGSL shaders for validation and diagnostics.
+/// Table of all 24 embedded WGSL shaders for validation and diagnostics.
 pub const ALL_WGSL_SHADERS: &[(&str, &str)] = &[
     ("mip_convert.wgsl", WGSL_MIP_CONVERT),
     ("studio_floor.wgsl", WGSL_STUDIO_FLOOR),
@@ -59,6 +60,7 @@ pub const ALL_WGSL_SHADERS: &[(&str, &str)] = &[
     ("dither_wave_card.wgsl", WGSL_DITHER_WAVE_CARD),
     ("light_ribbon_3d.wgsl", WGSL_LIGHT_RIBBON_3D),
     ("bokeh_coc.wgsl", WGSL_BOKEH_COC),
+    ("bokeh_coc_special.wgsl", WGSL_BOKEH_COC_SPECIAL),
     ("bokeh_tile_mask.wgsl", WGSL_BOKEH_TILE_MASK),
     ("bokeh_cells.wgsl", WGSL_BOKEH_CELLS),
     ("bokeh_gather.wgsl", WGSL_BOKEH_GATHER),
@@ -123,6 +125,12 @@ pub struct StagePipelines {
 
     pub bokeh_coc: RenderPipeline,
     pub bokeh_coc_bgl: BindGroupLayout,
+
+    pub bokeh_coc_glass: RenderPipeline,
+    pub bokeh_coc_glass_bgl: BindGroupLayout,
+
+    pub bokeh_coc_dither_wave: RenderPipeline,
+    pub bokeh_coc_dither_wave_bgl: BindGroupLayout,
 
     pub bokeh_tile_mask: RenderPipeline,
     pub bokeh_tile_mask_bgl: BindGroupLayout,
@@ -372,6 +380,24 @@ impl StagePipelines {
             &[target_replace(STAGE_FORMAT)],
         );
 
+        let coc_special_mod = shader_mod(device, "bokeh_coc_special", WGSL_BOKEH_COC_SPECIAL);
+        let (bokeh_coc_glass, bokeh_coc_glass_bgl) = make_pipeline(
+            device,
+            "bokeh_coc_glass",
+            &coc_special_mod,
+            "vs_coc_glass",
+            "fs_coc_glass",
+            &[target_replace(STAGE_FORMAT)],
+        );
+        let (bokeh_coc_dither_wave, bokeh_coc_dither_wave_bgl) = make_pipeline(
+            device,
+            "bokeh_coc_dither_wave",
+            &coc_special_mod,
+            "vs_coc_dither_wave",
+            "fs_coc_dither_wave",
+            &[target_replace(STAGE_FORMAT)],
+        );
+
         let tile_mask_mod = shader_mod(device, "bokeh_tile_mask", WGSL_BOKEH_TILE_MASK);
         let (bokeh_tile_mask, bokeh_tile_mask_bgl) = make_pipeline(
             device,
@@ -533,6 +559,10 @@ impl StagePipelines {
             tone_bgl,
             bokeh_coc,
             bokeh_coc_bgl,
+            bokeh_coc_glass,
+            bokeh_coc_glass_bgl,
+            bokeh_coc_dither_wave,
+            bokeh_coc_dither_wave_bgl,
             bokeh_tile_mask,
             bokeh_tile_mask_bgl,
             bokeh_cells,
